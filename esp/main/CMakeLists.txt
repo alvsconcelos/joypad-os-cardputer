@@ -217,6 +217,16 @@ else()
     set(APP_INCLUDE_DIR "${SHARED_SRC}/apps/bt2usb")
     set(APP_NEEDS_BTSTACK ON)
     set(APP_BTSTACK_MODE "central")
+
+    # Cardputer: ST7789 status display, matrix keyboard, ADC battery monitor
+    if(CONFIG_BOARD STREQUAL "cardputer")
+        list(APPEND APP_SRCS
+            "display_st7789_esp32.c"
+            "keyboard_cardputer.c"
+            "battery_adc_esp32.c"
+            "${SHARED_SRC}/core/services/display/display.c"
+        )
+    endif()
 endif()
 
 set(SRCS
@@ -445,6 +455,11 @@ if(APP_NEEDS_BTSTACK)
     list(APPEND ESP_REQUIRES bt)
 endif()
 
+# esp_lcd must be unconditional: ESP-IDF's early dependency-resolution pass
+# doesn't see -D cache vars like CONFIG_BOARD, so a board-conditional REQUIRES
+# never registers. Unused components are dropped at link time on other boards.
+list(APPEND ESP_REQUIRES esp_lcd)
+
 # ============================================================================
 # Register as ESP-IDF component
 # ============================================================================
@@ -510,6 +525,14 @@ if(NOT DEFINED CONFIG_BOARD)
 endif()
 if(CONFIG_BOARD STREQUAL "feather_esp32s3")
     target_compile_definitions(${COMPONENT_LIB} PUBLIC BOARD_FEATHER_ESP32S3=1)
+elseif(CONFIG_BOARD STREQUAL "cardputer")
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC
+        BOARD_CARDPUTER=1
+        STATUS_DISPLAY=1
+        DISPLAY_WIDTH=240
+        DISPLAY_HEIGHT=135
+        DISABLE_DISPLAY_SPI=1
+    )
 endif()
 
 # App-specific definitions

@@ -48,6 +48,7 @@ make lodgenet2usb_pico2 # LodgeNet → USB HID (Pico 2)
 make n642dc_kb2040     # N64 → Dreamcast
 make bt2usb_pico_w     # BT-only → USB HID (Pico W)
 make bt2usb_xiao_esp32s3    # BLE-only → USB HID (ESP32-S3, requires ESP-IDF)
+make bt2usb_cardputer       # BLE-only → USB HID (M5Stack Cardputer: display+keyboard, requires ESP-IDF)
 make bt2usb_seeed_xiao_nrf52840   # BLE-only → USB HID (Seeed XIAO nRF52840, requires NCS)
 make mouthpad_aprbrother_nrf52840 # Augmental MouthPad BLE → USB HID + NUS relay (April Brother dongle, NCS)
 make mouthpad_pico_w              # Augmental MouthPad BLE → USB HID + NUS relay (Pico W)
@@ -92,7 +93,7 @@ Output: `releases/joypad_<commit>_<app>_<board>.uf2`
 | `usb23do` | RP2040-Zero | USB/BT | 3DO |
 | `usb2loopy` | KB2040 | USB/BT | Loopy |
 | `usb2usb` | Feather/RP2040-Zero | USB/BT | USB HID |
-| `bt2usb` | Pico W/Pico 2 W/ESP32-S3/XIAO nRF52840 | BT/BLE | USB HID |
+| `bt2usb` | Pico W/Pico 2 W/ESP32-S3/Cardputer/XIAO nRF52840 | BT/BLE | USB HID |
 | `mouthpad` | April Brother nRF52840/Pico W/Pico 2 W | BLE (Augmental MouthPad) | USB HID (SInput) + NUS relay (CDC) |
 | `wifi2usb` | Pico W/Pico 2 W | WiFi (JOCP) | USB HID |
 | `snes2usb` | KB2040 | SNES | USB HID |

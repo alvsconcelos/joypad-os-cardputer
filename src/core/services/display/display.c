@@ -161,8 +161,10 @@ static volatile bool dirty = false;
 static void (*transport_write_cmd)(uint8_t) = NULL;
 static void (*transport_write_data)(const uint8_t*, size_t) = NULL;
 
-// Framebuffer (128x64 = 1024 bytes, organized as 8 pages of 128 bytes)
-static uint8_t framebuffer[DISPLAY_HEIGHT / 8][DISPLAY_WIDTH];
+// Framebuffer (e.g. 128x64 = 1024 bytes as 8 pages of 128 bytes; page count
+// rounds up so heights that aren't a multiple of 8 don't overflow in
+// display_pixel)
+static uint8_t framebuffer[DISPLAY_PAGES][DISPLAY_WIDTH];
 
 // ============================================================================
 // TRANSPORT
@@ -447,6 +449,22 @@ void display_set_async(bool async) {
 
 bool display_is_dirty(void) {
     return dirty;
+}
+
+void display_init_external(void) {
+    display_clear();
+    async_mode = true;
+    initialized = true;
+}
+
+bool display_take_dirty(void) {
+    if (!dirty) return false;
+    dirty = false;
+    return true;
+}
+
+const uint8_t* display_get_framebuffer(void) {
+    return &framebuffer[0][0];
 }
 
 void display_invert(bool invert) {

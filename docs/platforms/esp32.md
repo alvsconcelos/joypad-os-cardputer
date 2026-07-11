@@ -43,7 +43,33 @@ These controllers pair over Classic BT and require the Pico W build.
 | Board | Flash | Status | Notes |
 |---|---|---|---|
 | Seeed XIAO ESP32-S3 | 8MB | Tested | User LED on GPIO 21 (active low) |
+| M5Stack Cardputer | 8MB | In development | ST7789 status display, 56-key keyboard, NeoPixel GPIO 21, battery ADC GPIO 10 |
 | ESP32-S3-DevKitC | Varies | Should work | Untested |
+
+### M5Stack Cardputer
+
+The Cardputer build (`make bt2usb_cardputer`) uses the device's built-in hardware
+for a standalone adapter experience:
+
+| Feature | Detail |
+|---|---|
+| Status display | ST7789V2 240x135 TFT: USB mode (tinted with the mode color), connected controller name, live analog values, battery %, scan/traffic indicators, key hints |
+| Keyboard | `S` = start 60s BLE scan, `M` = cycle USB output mode, `R` = reset to default mode, hold `Backspace` 2s = disconnect all + clear bonds |
+| G0 button | Same click/double/triple/hold actions as other boards (GPIO 0) |
+| Status LED | StampS3 NeoPixel on GPIO 21 (breathing = idle, solid = connected) |
+| Battery | ADC on GPIO 10 (2:1 divider), shown on display and reported in SInput |
+
+**First-time flash:** the Cardputer core module is an M5StampS3 — use the
+`m5stack_stamps3` TinyUF2 release ([Adafruit TinyUF2 releases](https://github.com/adafruit/tinyuf2/releases)).
+Power off, hold `G0`, power on to enter download mode, then:
+
+```bash
+esptool.py --chip esp32s3 -b 921600 write_flash 0x0 combined.bin
+```
+
+After that, the TinyUF2 drive is named `M5S3BOOT` and drag-and-drop `.uf2`
+updates work (`make flash-uf2-bt2usb_cardputer`). The 8MB partition layout is
+`esp/partitions_uf2_8mb.csv` (mirrors TinyUF2's `partitions-8MB.csv`).
 
 ### Why ESP32-S3?
 

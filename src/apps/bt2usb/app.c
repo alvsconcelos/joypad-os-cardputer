@@ -19,6 +19,7 @@
 #include "tusb.h"
 #include "platform/platform.h"
 #include <stdio.h>
+#include <string.h>
 
 #ifdef BTSTACK_USE_ESP32
 #include "driver/gpio.h"
@@ -26,6 +27,9 @@ extern const bt_transport_t bt_transport_esp32;
 // Status LED GPIO — board-specific defaults
 // Feather ESP32-S3: GPIO 13 (red LED, active high). GPIO 21 is NeoPixel power!
 // Seeed XIAO ESP32-S3: GPIO 21 (active low)
+// Cardputer: no plain LED GPIO — GPIO 21 is the SK6812 data pin, status goes
+// through the NeoPixel (ws2812_esp32.c) and the ST7789 display instead.
+#ifndef BOARD_CARDPUTER
 #ifndef STATUS_LED_GPIO
   #ifdef BOARD_FEATHER_ESP32S3
     #define STATUS_LED_GPIO 13
@@ -39,6 +43,17 @@ extern const bt_transport_t bt_transport_esp32;
   #else
     #define STATUS_LED_ACTIVE_LOW 1
   #endif
+#endif
+#endif // !BOARD_CARDPUTER
+#ifdef STATUS_DISPLAY
+#include "core/services/display/display.h"
+#include "core/input_event.h"
+#include "core/buttons.h"
+#include "display_st7789_esp32.h"
+#endif
+#ifdef BOARD_CARDPUTER
+#include "keyboard_cardputer.h"
+extern void battery_adc_init(void);
 #endif
 #elif defined(BTSTACK_USE_NRF)
 extern const bt_transport_t bt_transport_nrf;
@@ -115,7 +130,10 @@ static bool led_state = false;
 // - Solid on: Device connected
 static void platform_led_set(bool on)
 {
-#ifdef BTSTACK_USE_ESP32
+#if defined(BTSTACK_USE_ESP32) && defined(BOARD_CARDPUTER)
+    // No-op: status shown via NeoPixel (ws2812_esp32.c) and ST7789 display
+    (void)on;
+#elif defined(BTSTACK_USE_ESP32)
     gpio_set_level(STATUS_LED_GPIO, (on ^ STATUS_LED_ACTIVE_LOW) ? 1 : 0);
 #elif defined(BTSTACK_USE_NRF)
     // No-op: RGB LEDs driven by ws2812_nrf.c via neopixel_task()
@@ -191,6 +209,59 @@ static void on_button_event(button_event_t event)
     }
 }
 
+#ifdef BOARD_CARDPUTER
+// ============================================================================
+// CARDPUTER KEYBOARD BINDINGS
+// ============================================================================
+// S = start 60s BLE scan, M = cycle USB output mode, R = reset to default
+// mode, Backspace held 2s = disconnect all + clear bonds. Actions reuse the
+// button event handler so keyboard and G0 button share one code path.
+
+static uint32_t kb_unpair_down_ms = 0;
+static bool kb_unpair_fired = false;
+
+static void on_keyboard_key(uint8_t key, bool pressed)
+{
+    if (key == KB_KEY_BACKSPACE) {
+        if (pressed) {
+            kb_unpair_down_ms = platform_time_ms();
+            kb_unpair_fired = false;
+        }
+        return;
+    }
+    if (!pressed) return;
+
+    switch (key) {
+        case 's':
+            display_marquee_add("SCAN");
+            on_button_event(BUTTON_EVENT_CLICK);
+            break;
+        case 'm':
+            display_marquee_add("MODE");
+            on_button_event(BUTTON_EVENT_DOUBLE_CLICK);
+            break;
+        case 'r':
+            display_marquee_add("RESET");
+            on_button_event(BUTTON_EVENT_TRIPLE_CLICK);
+            break;
+        default:
+            break;
+    }
+}
+
+// Called from app_task: fire unpair once after Backspace is held 2s
+static void kb_unpair_check(void)
+{
+    if (!keyboard_cardputer_key_down(KB_KEY_BACKSPACE)) return;
+    if (kb_unpair_fired) return;
+    if (platform_time_ms() - kb_unpair_down_ms >= 2000) {
+        kb_unpair_fired = true;
+        display_marquee_add("UNPAIR");
+        on_button_event(BUTTON_EVENT_HOLD);
+    }
+}
+#endif // BOARD_CARDPUTER
+
 // ============================================================================
 // APP INPUT INTERFACES
 // ============================================================================
@@ -219,10 +290,12 @@ const OutputInterface** app_get_output_interfaces(uint8_t* count)
 }
 
 // ============================================================================
-// OLED DISPLAY (XIAO Expansion Board - SSD1306 128x64 I2C)
+// STATUS DISPLAY
+// OLED_I2C_DISPLAY: XIAO Expansion Board / FeatherWing (SSD1306/SH1107 I2C)
+// STATUS_DISPLAY:   Cardputer ST7789 240x135 TFT (flushed by display_st7789_esp32.c)
 // ============================================================================
 
-#ifdef OLED_I2C_DISPLAY
+#if defined(OLED_I2C_DISPLAY) || defined(STATUS_DISPLAY)
 
 // Arrow characters for display (1=up, 2=down, 3=left, 4=right)
 #define ARROW_UP    "\x01"
@@ -264,6 +337,7 @@ static const char* transport_str(input_transport_t t) {
     }
 }
 
+#ifdef OLED_I2C_DISPLAY
 static void oled_init(void) {
     display_i2c_config_t cfg = {
         .i2c_inst = 0,
@@ -279,6 +353,7 @@ static void oled_init(void) {
     printf("[app:bt2usb] OLED display initialized (SSD1306 I2C)\n");
 #endif
 }
+#endif // OLED_I2C_DISPLAY
 
 static input_event_t oled_cached_event;
 static bool oled_has_event = false;
@@ -316,6 +391,32 @@ static void oled_update_display(void) {
     usb_output_mode_t mode = usbd_get_mode();
     display_text_large(0, 0, usbd_get_mode_name(mode));
 
+#ifdef STATUS_DISPLAY
+    // Top-right corner: onboard battery percentage
+    int batt = router_onboard_battery_percent();
+    if (batt >= 0) {
+        char bstr[16];
+        snprintf(bstr, sizeof(bstr), "BAT %d%%", batt);
+        display_text(DISPLAY_WIDTH - 6 * strlen(bstr), 0, bstr);
+    }
+
+    // Below battery: BT/USB activity status
+    {
+        const char* status = NULL;
+        if (usb_bus_suspended) {
+            status = "USB SUSP";
+        } else if (btstack_host_is_scanning()) {
+            status = (now / 500) % 2 ? "SCAN..." : "SCAN";
+        } else if (btstack_classic_get_connection_count() > 0 &&
+                   router_ms_since_activity() < 1000) {
+            status = (now / 250) % 2 ? ">>USB" : " >USB";  // input flowing
+        }
+        if (status) {
+            display_text(DISPLAY_WIDTH - 6 * 8, 9, status);
+        }
+    }
+#endif
+
     // Separator
     display_hline(0, 17, DISPLAY_WIDTH);
 
@@ -334,7 +435,7 @@ static void oled_update_display(void) {
         display_text(0, 30, info);
 
         if (oled_has_event) {
-            char line[22];
+            char line[26];
             snprintf(line, sizeof(line), "L:%02X,%02X R:%02X,%02X T:%02X,%02X",
                      oled_cached_event.analog[ANALOG_LX], oled_cached_event.analog[ANALOG_LY],
                      oled_cached_event.analog[ANALOG_RX], oled_cached_event.analog[ANALOG_RY],
@@ -342,17 +443,33 @@ static void oled_update_display(void) {
             display_text(0, 40, line);
         }
     } else {
+#ifdef STATUS_DISPLAY
         display_text(0, 28, "No controller");
+        display_text(0, 40, "Pair a BLE controller:");
+        display_text(0, 50, "press S to scan (60s)");
+#else
+        display_text(0, 28, "No controller");
+#endif
     }
 
+#ifdef STATUS_DISPLAY
+    // Button marquee above the key hints
+    display_marquee_tick();
+    display_marquee_render(DISPLAY_HEIGHT - 23);
+
+    // Bottom line: keyboard hints
+    display_hline(0, DISPLAY_HEIGHT - 12, DISPLAY_WIDTH);
+    display_text(0, DISPLAY_HEIGHT - 9, "[S]can [M]ode [R]eset [Del 2s]Unpair");
+#else
     // Bottom (y=52): Button marquee
     display_marquee_tick();
     display_marquee_render(52);
+#endif
 
     display_update();
 }
 
-#endif // OLED_I2C_DISPLAY
+#endif // OLED_I2C_DISPLAY || STATUS_DISPLAY
 
 // ============================================================================
 // APP INITIALIZATION
@@ -363,6 +480,13 @@ void app_init(void)
     printf("[app:bt2usb] Initializing BT2USB v%s\n", JOYPAD_VERSION);
 #ifdef BTSTACK_USE_ESP32
     printf("[app:bt2usb] ESP32-S3 BLE -> USB HID\n");
+#ifdef BOARD_CARDPUTER
+    // Cardputer: status via NeoPixel + ST7789 display, no plain LED GPIO
+    display_st7789_init();
+    keyboard_cardputer_init();
+    keyboard_cardputer_set_callback(on_keyboard_key);
+    battery_adc_init();
+#else
     // Init status LED GPIO
     gpio_config_t led_cfg = {
         .pin_bit_mask = (1ULL << STATUS_LED_GPIO),
@@ -370,6 +494,7 @@ void app_init(void)
     };
     gpio_config(&led_cfg);
     gpio_set_level(STATUS_LED_GPIO, STATUS_LED_ACTIVE_LOW ? 1 : 0);  // Start OFF
+#endif
 #elif defined(BTSTACK_USE_NRF)
 #ifdef BOARD_FEATHER_NRF52840
     printf("[app:bt2usb] Adafruit Feather nRF52840 Express BLE -> USB HID\n");
@@ -449,8 +574,17 @@ void app_task(void)
         uint8_t r, g, b;
         usbd_get_mode_color(mode, &r, &g, &b);
         leds_set_color(r, g, b);
+#ifdef STATUS_DISPLAY
+        display_st7789_set_fg_color(r, g, b);
+#endif
         last_led_mode = mode;
     }
+
+#ifdef BOARD_CARDPUTER
+    // Poll the Cardputer keyboard matrix + pending hold action
+    keyboard_cardputer_task();
+    kb_unpair_check();
+#endif
 
     // Process Bluetooth transport
     bt_task();
@@ -475,7 +609,7 @@ void app_task(void)
         }
     }
 
-#ifdef OLED_I2C_DISPLAY
+#if defined(OLED_I2C_DISPLAY) || defined(STATUS_DISPLAY)
     oled_update_display();
 #endif
 }

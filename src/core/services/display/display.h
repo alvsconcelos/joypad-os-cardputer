@@ -11,9 +11,16 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-// Display dimensions
+// Display dimensions (overridable per board, e.g. 240x135 Cardputer ST7789)
+#ifndef DISPLAY_WIDTH
 #define DISPLAY_WIDTH  128
+#endif
+#ifndef DISPLAY_HEIGHT
 #define DISPLAY_HEIGHT 64
+#endif
+
+// Framebuffer page rows (8 pixels per page, rounded up for non-multiple-of-8 heights)
+#define DISPLAY_PAGES ((DISPLAY_HEIGHT + 7) / 8)
 
 // SPI display pin configuration (SH1106, MacroPad)
 typedef struct {
@@ -89,6 +96,16 @@ bool display_is_initialized(void);
 void display_set_async(bool async);
 void display_flush(void);
 bool display_is_dirty(void);
+
+// External panel backend support (e.g. ST7789 on Cardputer): the backend
+// reads the 1bpp framebuffer directly and does its own flushing.
+// display_init_external() marks the display initialized in async mode
+// without an SH110x transport; display_take_dirty() atomically consumes
+// the dirty flag; display_get_framebuffer() exposes the raw framebuffer
+// (DISPLAY_PAGES rows of DISPLAY_WIDTH column bytes, LSB = top pixel).
+void display_init_external(void);
+bool display_take_dirty(void);
+const uint8_t* display_get_framebuffer(void);
 
 // Incremental flush: send ONE page per call instead of the whole frame.
 // Returns true while a flush is in progress (more pages remain), false

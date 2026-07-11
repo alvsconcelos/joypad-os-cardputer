@@ -35,6 +35,12 @@ init:
 
 build:
 	@echo "Building $(CONFIG_APP) for ESP32-S3 ($(BOARD))"
+	@# sdkconfig only regenerates from SDKCONFIG_DEFAULTS when absent — drop it
+	@# when the board (or app) changes so stale flash/partition settings don't leak
+	@if [ ! -f build/.last_config ] || [ "$$(cat build/.last_config 2>/dev/null)" != "$(BOARD)/$(CONFIG_APP)" ]; then \
+		rm -f sdkconfig; \
+	fi
+	@mkdir -p build && echo "$(BOARD)/$(CONFIG_APP)" > build/.last_config
 	$(IDF_ENV) SDKCONFIG_DEFAULTS="$(SDKCONFIG_FILES)" idf.py $(CMAKE_EXTRA_ARGS) build
 
 # --- UF2 / Flash variables ---

@@ -325,6 +325,8 @@ help:
 	@echo "  make bt2usb_xiao_esp32s3     - Bluetooth -> USB HID (ESP32-S3, requires ESP-IDF)"
 	@echo "  make uf2-bt2usb_xiao_esp32s3       - Build + generate .uf2 for drag-and-drop update"
 	@echo "  make flash-uf2-bt2usb_xiao_esp32s3 - Build + flash .uf2 via TinyUF2 drive"
+	@echo "  make bt2usb_cardputer        - Bluetooth -> USB HID (M5Stack Cardputer: display+keyboard)"
+	@echo "  make flash-uf2-bt2usb_cardputer - Build + flash .uf2 via TinyUF2 drive (M5S3BOOT)"
 	@echo "  make bt2usb_seeed_xiao_nrf52840    - Bluetooth -> USB HID (Seeed XIAO nRF52840, requires NCS)"
 	@echo "  make flash-bt2usb_seeed_xiao_nrf52840 - Flash Seeed XIAO nRF52840 via UF2 bootloader"
 	@echo "  make bt2usb_feather_nrf52840       - Bluetooth -> USB HID (Adafruit Feather nRF52840, requires NCS)"
@@ -774,6 +776,49 @@ flash-bt2usb_feather_esp32s3:
 
 .PHONY: monitor-bt2usb_feather_esp32s3
 monitor-bt2usb_feather_esp32s3:
+	@cd esp && $(MAKE) monitor
+
+# --- M5Stack Cardputer bt2usb (requires ESP-IDF) ---
+.PHONY: bt2usb_cardputer
+bt2usb_cardputer:
+	@echo "$(YELLOW)Building bt2usb for M5Stack Cardputer...$(NC)"
+	@cd esp && $(MAKE) build BOARD=cardputer
+	@echo "$(GREEN)✓ bt2usb_cardputer built successfully$(NC)"
+	@echo ""
+
+.PHONY: uf2-bt2usb_cardputer
+uf2-bt2usb_cardputer:
+	@echo "$(YELLOW)Building bt2usb UF2 for M5Stack Cardputer...$(NC)"
+	@cd esp && $(MAKE) uf2 BOARD=cardputer
+	@mkdir -p $(RELEASE_DIR)
+	@cp esp/build/joypad_bt2usb.uf2 \
+	    $(RELEASE_DIR)/joypad_$(VERSION_ID)_bt2usb_cardputer.uf2
+	@echo "$(GREEN)✓ UF2 built: $(RELEASE_DIR)/joypad_$(VERSION_ID)_bt2usb_cardputer.uf2$(NC)"
+	@echo ""
+
+.PHONY: flash-bt2usb_cardputer
+flash-bt2usb_cardputer:
+	@echo "$(YELLOW)Flashing bt2usb to M5Stack Cardputer...$(NC)"
+	@cd esp && $(MAKE) flash BOARD=cardputer
+	@echo "$(GREEN)✓ bt2usb_cardputer flashed successfully$(NC)"
+	@echo ""
+
+.PHONY: flash-uf2-bt2usb_cardputer
+flash-uf2-bt2usb_cardputer: uf2-bt2usb_cardputer
+	@if [ ! -d "/Volumes/M5S3BOOT" ]; then \
+		echo "$(YELLOW)⚠ /Volumes/M5S3BOOT not found$(NC)"; \
+		echo "$(YELLOW)  Put device in TinyUF2 mode:$(NC)"; \
+		echo "$(YELLOW)  - Double-tap reset button$(NC)"; \
+		echo "$(YELLOW)  - Or send BOOTSEL via CDC$(NC)"; \
+		exit 1; \
+	fi
+	@echo "$(YELLOW)Flashing UF2 to TinyUF2 drive...$(NC)"
+	@cp $(RELEASE_DIR)/joypad_$(VERSION_ID)_bt2usb_cardputer.uf2 /Volumes/M5S3BOOT/
+	@echo "$(GREEN)✓ Firmware flashed, device will reboot$(NC)"
+	@echo ""
+
+.PHONY: monitor-bt2usb_cardputer
+monitor-bt2usb_cardputer:
 	@cd esp && $(MAKE) monitor
 
 # --- ESP32-S3 controller_btusb (requires ESP-IDF) ---

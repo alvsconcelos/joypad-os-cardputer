@@ -4,20 +4,25 @@
 // waveform generation. No CPU involvement during transmission.
 //
 // Feather ESP32-S3: NeoPixel on GPIO33, power on GPIO21 (active high)
+// Cardputer (StampS3): SK6812 on GPIO21, no power pin
 
 #include "core/services/leds/neopixel/ws2812.h"
 #include "platform/platform.h"
 #include <stdio.h>
 #include <string.h>
 
-#ifdef BOARD_FEATHER_ESP32S3
+#if defined(BOARD_FEATHER_ESP32S3) || defined(BOARD_CARDPUTER)
 
 #include "driver/rmt_tx.h"
 #include "driver/rmt_encoder.h"
 #include "driver/gpio.h"
 
+#ifdef BOARD_CARDPUTER
+#define NEOPIXEL_PIN       21
+#else
 #define NEOPIXEL_PIN       33
 #define NEOPIXEL_POWER_PIN 21
+#endif
 
 // RMT resolution: 10 MHz → 100ns per tick
 #define RMT_RESOLUTION_HZ  10000000
@@ -95,6 +100,7 @@ static void neo_set_off(void)
 
 void neopixel_init(void)
 {
+#ifdef NEOPIXEL_POWER_PIN
     // Enable NeoPixel power
     gpio_config_t pwr_cfg = {
         .pin_bit_mask = (1ULL << NEOPIXEL_POWER_PIN),
@@ -108,6 +114,7 @@ void neopixel_init(void)
 
     // Small delay for power stabilization
     platform_sleep_ms(10);
+#endif
 
     // Configure RMT TX channel
     rmt_tx_channel_config_t chan_cfg = {
@@ -156,8 +163,12 @@ void neopixel_init(void)
     }
 
     neopixel_ready = true;
+#ifdef NEOPIXEL_POWER_PIN
     printf("[neopixel] NeoPixel ready (RMT on GPIO%d, power GPIO%d)\n",
            NEOPIXEL_PIN, NEOPIXEL_POWER_PIN);
+#else
+    printf("[neopixel] NeoPixel ready (RMT on GPIO%d)\n", NEOPIXEL_PIN);
+#endif
 
     // Start with LED off
     ws2812_send_pixel(0, 0, 0);
@@ -281,7 +292,7 @@ void neopixel_set_press_mask(uint16_t mask)
 
 #else
 // ============================================================================
-// Non-Feather ESP32 boards: stub (no NeoPixel)
+// Boards without NeoPixel: stub
 // ============================================================================
 
 void neopixel_init(void)
@@ -330,4 +341,4 @@ void neopixel_set_override_color(uint8_t r, uint8_t g, uint8_t b)
     (void)r; (void)g; (void)b;
 }
 
-#endif // BOARD_FEATHER_ESP32S3
+#endif // BOARD_FEATHER_ESP32S3 || BOARD_CARDPUTER
