@@ -434,10 +434,18 @@ void display_flush(void) {
     }
 }
 
+// Frame-complete listener (external backends snapshot the finished frame here)
+static void (*frame_listener)(const uint8_t* fb) = NULL;
+
+void display_set_frame_listener(void (*listener)(const uint8_t* fb)) {
+    frame_listener = listener;
+}
+
 void display_update(void) {
     if (!initialized) return;
     if (async_mode) {
         dirty = true;
+        if (frame_listener) frame_listener(&framebuffer[0][0]);
         return;
     }
     display_flush();
@@ -650,6 +658,29 @@ void display_text_large(uint8_t x, uint8_t y, const char* text) {
             }
         }
         x += 12;
+    }
+}
+
+void display_text_scaled(uint8_t x, uint8_t y, const char* text, uint8_t scale) {
+    if (scale == 0) scale = 1;
+    uint8_t advance = 6 * scale;
+    while (*text && x <= DISPLAY_WIDTH - advance) {
+        char c = *text++;
+        if (c < 32 || c > 126) c = '?';
+
+        const uint8_t* glyph = &font_6x8[(c - 32) * 6];
+        for (uint8_t i = 0; i < 6; i++) {
+            uint8_t col = glyph[i];
+            for (uint8_t j = 0; j < 8; j++) {
+                if (!((col >> j) & 1)) continue;
+                for (uint8_t sx = 0; sx < scale; sx++) {
+                    for (uint8_t sy = 0; sy < scale; sy++) {
+                        display_pixel(x + i * scale + sx, y + j * scale + sy, true);
+                    }
+                }
+            }
+        }
+        x += advance;
     }
 }
 

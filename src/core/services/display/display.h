@@ -64,6 +64,10 @@ void display_text(uint8_t x, uint8_t y, const char* text);
 // Draw large text (12x16 font, for mode display)
 void display_text_large(uint8_t x, uint8_t y, const char* text);
 
+// Draw text with an integer scale factor of the 6x8 font
+// (scale 1 = 6x8, 2 = 12x16, 3 = 18x24, ...)
+void display_text_scaled(uint8_t x, uint8_t y, const char* text, uint8_t scale);
+
 // Draw horizontal line
 void display_hline(uint8_t x, uint8_t y, uint8_t w);
 
@@ -106,6 +110,12 @@ bool display_is_dirty(void);
 void display_init_external(void);
 bool display_take_dirty(void);
 const uint8_t* display_get_framebuffer(void);
+
+// Frame-complete listener for external backends: called from display_update()
+// in async mode, i.e. exactly when the app finished drawing a frame. Backends
+// snapshot the framebuffer here so their flush task never renders a frame
+// that is still being drawn (prevents tearing/flicker).
+void display_set_frame_listener(void (*listener)(const uint8_t* fb));
 
 // Incremental flush: send ONE page per call instead of the whole frame.
 // Returns true while a flush is in progress (more pages remain), false

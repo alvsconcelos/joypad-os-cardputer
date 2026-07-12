@@ -358,6 +358,120 @@ static void oled_init(void) {
 static input_event_t oled_cached_event;
 static bool oled_has_event = false;
 
+#ifdef STATUS_DISPLAY
+// ============================================================================
+// STATUS SCREEN RENDERING (Cardputer ST7789 240x135)
+// ============================================================================
+
+// Battery icon: outline + tip, filled proportionally to percentage
+static void draw_battery_icon(uint8_t x, uint8_t y, int pct) {
+    display_rect(x, y, 24, 11);
+    display_fill_rect(x + 24, y + 3, 2, 5, true);
+    uint8_t fill = (uint8_t)((pct * 20) / 100);
+    if (fill) display_fill_rect(x + 2, y + 2, fill, 7, true);
+}
+
+// Analog stick: outline circle, center mark, filled dot at stick position
+// (dot grows when the stick is clicked)
+static void draw_stick(uint8_t cx, uint8_t cy, uint8_t r,
+                       uint8_t ax, uint8_t ay, bool clicked) {
+    display_circle(cx, cy, r, true);
+    display_pixel(cx, cy, true);
+    int dx = (((int)ax - 128) * (int)(r - 5)) / 128;
+    int dy = (((int)ay - 128) * (int)(r - 5)) / 128;
+    display_fill_circle((uint8_t)(cx + dx), (uint8_t)(cy + dy), clicked ? 5 : 3, true);
+}
+
+static void text_centered(uint8_t y, const char* t, uint8_t scale) {
+    uint16_t w = (uint16_t)strlen(t) * 6 * scale;
+    uint8_t x = (w < DISPLAY_WIDTH) ? (uint8_t)((DISPLAY_WIDTH - w) / 2) : 0;
+    display_text_scaled(x, y, t, scale);
+}
+
+static void status_screen_render(uint32_t now) {
+    bool connected = (playersCount > 0 && players[0].dev_addr >= 0);
+    bool scanning = btstack_host_is_scanning();
+
+    // --- Header: USB mode (big, mode-colored) + battery + activity ---
+    const char* mode_name = usbd_get_mode_name(usbd_get_mode());
+    display_text_scaled(0, 2, mode_name, strlen(mode_name) <= 9 ? 3 : 2);
+
+    int batt = router_onboard_battery_percent();
+    if (batt >= 0) {
+        if (batt > 100) batt = 100;
+        char bstr[8];
+        snprintf(bstr, sizeof(bstr), "%d%%", batt % 101);
+        draw_battery_icon(170, 2, batt);
+        display_text(202, 4, bstr);
+    }
+
+    const char* status = NULL;
+    if (usb_bus_suspended) {
+        status = "USB SUSP";
+    } else if (scanning) {
+        status = (now / 400) % 2 ? "SCAN" : "";
+    } else if (connected && router_ms_since_activity() < 1000) {
+        status = (now / 250) % 2 ? ">>USB" : " >USB";  // input flowing
+    }
+    if (status) display_text(170, 20, status);
+
+    display_hline(0, 32, DISPLAY_WIDTH);
+
+    // --- Body ---
+    if (connected) {
+        // Controller name, big (truncated to fit at 12x16)
+        char name[20];
+        snprintf(name, sizeof(name), "%s", get_player_name(0));
+        display_text_scaled(0, 38, name, 2);
+
+        char info[26];
+        snprintf(info, sizeof(info), "%s  dev %d  P%d/%d",
+                 transport_str(players[0].transport),
+                 players[0].dev_addr,
+                 players[0].player_number, playersCount);
+        display_text(0, 58, info);
+
+        if (oled_has_event) {
+            // Left/right sticks as position widgets
+            uint32_t btns = oled_cached_event.buttons;
+            draw_stick(36, 86, 16,
+                       oled_cached_event.analog[ANALOG_LX],
+                       oled_cached_event.analog[ANALOG_LY],
+                       btns & JP_BUTTON_L3);
+            draw_stick(86, 86, 16,
+                       oled_cached_event.analog[ANALOG_RX],
+                       oled_cached_event.analog[ANALOG_RY],
+                       btns & JP_BUTTON_R3);
+
+            // Triggers as progress bars
+            display_text(118, 71, "L2");
+            display_progress_bar(132, 70, 100, 9,
+                                 (oled_cached_event.analog[ANALOG_L2] * 100) / 255);
+            display_text(118, 85, "R2");
+            display_progress_bar(132, 84, 100, 9,
+                                 (oled_cached_event.analog[ANALOG_R2] * 100) / 255);
+        }
+    } else if (scanning) {
+        char scan_txt[16];
+        int dots = (now / 400) % 4;
+        snprintf(scan_txt, sizeof(scan_txt), "SCANNING%.*s", dots, "...");
+        text_centered(48, scan_txt, 2);
+        text_centered(74, "Hold the controller pair button", 1);
+        text_centered(86, "until its light blinks fast", 1);
+    } else {
+        text_centered(48, "NO CONTROLLER", 2);
+        text_centered(74, "Press S to scan for BLE pads", 1);
+    }
+
+    // --- Bottom: button/key marquee + key hints ---
+    display_marquee_tick();
+    display_marquee_render(106);
+
+    display_hline(0, 120, DISPLAY_WIDTH);
+    display_text(0, 125, "S scan   M mode   R reset   DEL unpair");
+}
+#endif // STATUS_DISPLAY
+
 static void oled_update_display(void) {
     static uint32_t last_update = 0;
     static uint32_t last_buttons = 0;
@@ -387,35 +501,12 @@ static void oled_update_display(void) {
 
     display_clear();
 
+#ifdef STATUS_DISPLAY
+    status_screen_render(now);
+#else
     // Line 1 (large, y=0): USB output mode
     usb_output_mode_t mode = usbd_get_mode();
     display_text_large(0, 0, usbd_get_mode_name(mode));
-
-#ifdef STATUS_DISPLAY
-    // Top-right corner: onboard battery percentage
-    int batt = router_onboard_battery_percent();
-    if (batt >= 0) {
-        char bstr[16];
-        snprintf(bstr, sizeof(bstr), "BAT %d%%", batt);
-        display_text(DISPLAY_WIDTH - 6 * strlen(bstr), 0, bstr);
-    }
-
-    // Below battery: BT/USB activity status
-    {
-        const char* status = NULL;
-        if (usb_bus_suspended) {
-            status = "USB SUSP";
-        } else if (btstack_host_is_scanning()) {
-            status = (now / 500) % 2 ? "SCAN..." : "SCAN";
-        } else if (btstack_classic_get_connection_count() > 0 &&
-                   router_ms_since_activity() < 1000) {
-            status = (now / 250) % 2 ? ">>USB" : " >USB";  // input flowing
-        }
-        if (status) {
-            display_text(DISPLAY_WIDTH - 6 * 8, 9, status);
-        }
-    }
-#endif
 
     // Separator
     display_hline(0, 17, DISPLAY_WIDTH);
@@ -443,24 +534,9 @@ static void oled_update_display(void) {
             display_text(0, 40, line);
         }
     } else {
-#ifdef STATUS_DISPLAY
         display_text(0, 28, "No controller");
-        display_text(0, 40, "Pair a BLE controller:");
-        display_text(0, 50, "press S to scan (60s)");
-#else
-        display_text(0, 28, "No controller");
-#endif
     }
 
-#ifdef STATUS_DISPLAY
-    // Button marquee above the key hints
-    display_marquee_tick();
-    display_marquee_render(DISPLAY_HEIGHT - 23);
-
-    // Bottom line: keyboard hints
-    display_hline(0, DISPLAY_HEIGHT - 12, DISPLAY_WIDTH);
-    display_text(0, DISPLAY_HEIGHT - 9, "[S]can [M]ode [R]eset [Del 2s]Unpair");
-#else
     // Bottom (y=52): Button marquee
     display_marquee_tick();
     display_marquee_render(52);

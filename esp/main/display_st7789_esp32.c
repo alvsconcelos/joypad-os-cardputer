@@ -51,6 +51,26 @@ static volatile uint16_t fg_color565 = 0xFFFF;  // white until the app sets a mo
 // one still in flight.
 static uint16_t line_buf[2][DISPLAY_WIDTH];
 
+// Frame snapshot: the display service calls st7789_on_frame() when the app
+// finished drawing (display_update), and we copy the completed frame under a
+// spinlock. The flush task renders only from this snapshot, so it never sees
+// a half-drawn framebuffer (no tearing/flicker), and skips frames whose
+// content didn't change.
+#define FB_BYTES (DISPLAY_PAGES * DISPLAY_WIDTH)
+static uint8_t frame_snapshot[FB_BYTES];
+static uint8_t frame_shown[FB_BYTES];
+static volatile bool frame_pending = false;
+static volatile bool force_repaint = true;   // first frame + color changes
+static portMUX_TYPE frame_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void st7789_on_frame(const uint8_t* fb)
+{
+    taskENTER_CRITICAL(&frame_mux);
+    memcpy(frame_snapshot, fb, FB_BYTES);
+    frame_pending = true;
+    taskEXIT_CRITICAL(&frame_mux);
+}
+
 static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
     uint16_t c = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
@@ -67,14 +87,14 @@ void display_st7789_set_fg_color(uint8_t r, uint8_t g, uint8_t b)
     uint16_t c = rgb565(r, g, b);
     if (c != fg_color565) {
         fg_color565 = c;
-        display_update();  // repaint with the new color
+        force_repaint = true;  // same content, new color — repaint anyway
+        display_update();
     }
 }
 
-// Expand the 1bpp framebuffer to RGB565 one scanline at a time and push it.
-static void st7789_render_frame(void)
+// Expand the 1bpp snapshot to RGB565 one scanline at a time and push it.
+static void st7789_render_frame(const uint8_t* fb)
 {
-    const uint8_t* fb = display_get_framebuffer();
     uint16_t fg = fg_color565;
 
     for (int y = 0; y < DISPLAY_HEIGHT; y++) {
@@ -91,9 +111,23 @@ static void st7789_render_frame(void)
 static void display_task_fn(void *arg)
 {
     (void)arg;
+    static uint8_t render_buf[FB_BYTES];  // task-local stable copy
+
     while (1) {
-        if (display_take_dirty()) {
-            st7789_render_frame();
+        if (frame_pending) {
+            taskENTER_CRITICAL(&frame_mux);
+            frame_pending = false;
+            memcpy(render_buf, frame_snapshot, FB_BYTES);
+            taskEXIT_CRITICAL(&frame_mux);
+
+            // Only touch the panel when pixels (or the fg color) changed —
+            // identical frames would be invisible anyway, skipping them
+            // keeps the SPI bus idle and rules out any flicker source.
+            if (force_repaint || memcmp(render_buf, frame_shown, FB_BYTES) != 0) {
+                force_repaint = false;
+                st7789_render_frame(render_buf);
+                memcpy(frame_shown, render_buf, FB_BYTES);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(DISPLAY_FLUSH_INTERVAL_MS));
     }
@@ -164,9 +198,10 @@ void display_st7789_init(void)
     gpio_config(&bl_cfg);
     gpio_set_level(LCD_PIN_BL, 1);
 
-    // Hook into the shared display service: mark initialized (async mode) and
-    // start the background flush task reading the 1bpp framebuffer.
+    // Hook into the shared display service: mark initialized (async mode),
+    // register the frame-complete snapshot hook and start the flush task.
     display_init_external();
+    display_set_frame_listener(st7789_on_frame);
     display_update();  // paint the initial (cleared) frame
     xTaskCreate(display_task_fn, "display", DISPLAY_TASK_STACK_SIZE,
                 NULL, DISPLAY_TASK_PRIORITY, NULL);
