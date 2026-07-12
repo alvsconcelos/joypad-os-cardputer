@@ -33,6 +33,7 @@ typedef enum {
     USB_OUTPUT_MODE_PCEMINI,            // PC Engine Mini (TurboGrafx-16 Mini)
     USB_OUTPUT_MODE_CDC,                // CDC-only (serial config, no HID)
     USB_OUTPUT_MODE_GBA_LINK,           // GBA Link Cable bridge for Dolphin (USB vendor)
+    USB_OUTPUT_MODE_SWITCH_PRO,         // Nintendo Switch Pro Controller (EXPERIMENTAL, full protocol + rumble)
     USB_OUTPUT_MODE_COUNT
 } usb_output_mode_t;
 

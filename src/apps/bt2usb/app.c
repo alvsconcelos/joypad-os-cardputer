@@ -262,6 +262,7 @@ static void menu_mode_xinput(void)  { menu_apply_mode(USB_OUTPUT_MODE_XINPUT); }
 static void menu_mode_ps3(void)     { menu_apply_mode(USB_OUTPUT_MODE_PS3); }
 static void menu_mode_ps4(void)     { menu_apply_mode(USB_OUTPUT_MODE_PS4); }
 static void menu_mode_switch(void)  { menu_apply_mode(USB_OUTPUT_MODE_SWITCH); }
+static void menu_mode_switchpro(void) { menu_apply_mode(USB_OUTPUT_MODE_SWITCH_PRO); }
 static void menu_mode_kbmouse(void) { menu_apply_mode(USB_OUTPUT_MODE_KEYBOARD_MOUSE); }
 
 static const char* menu_mode_value(void)
@@ -275,6 +276,7 @@ static const menu_item_t mode_menu_items[] = {
     { .label = "PS3",      .action = menu_mode_ps3 },
     { .label = "PS4",      .action = menu_mode_ps4 },
     { .label = "Switch",   .action = menu_mode_switch },
+    { .label = "SwitchPro*", .action = menu_mode_switchpro },  // * experimental
     { .label = "KB/Mouse", .action = menu_mode_kbmouse },
 };
 static const menu_t mode_menu = {
