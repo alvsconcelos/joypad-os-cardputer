@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_vendor.h"
@@ -76,6 +77,18 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
     uint16_t c = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
     // esp_lcd sends 16-bit pixels as-is; ST7789 expects big-endian
     return (uint16_t)((c >> 8) | (c << 8));
+}
+
+static bool backlight_ready = false;
+static uint8_t backlight_pct = 255;  // invalid sentinel forces first update
+
+void display_st7789_set_backlight(uint8_t pct)
+{
+    if (pct > 100) pct = 100;
+    if (!backlight_ready || pct == backlight_pct) return;
+    backlight_pct = pct;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, ((uint32_t)pct * 255) / 100);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
 void display_st7789_set_fg_color(uint8_t r, uint8_t g, uint8_t b)
@@ -190,13 +203,25 @@ void display_st7789_init(void)
     esp_lcd_panel_set_gap(panel, LCD_GAP_X, LCD_GAP_Y);
     esp_lcd_panel_disp_on_off(panel, true);
 
-    // Backlight on (simple GPIO high; M5GFX uses PWM but full brightness is fine)
-    gpio_config_t bl_cfg = {
-        .pin_bit_mask = (1ULL << LCD_PIN_BL),
-        .mode = GPIO_MODE_OUTPUT,
+    // Backlight via LEDC PWM (adjustable brightness + idle dimming)
+    ledc_timer_config_t bl_timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_8_BIT,
+        .timer_num = LEDC_TIMER_0,
+        .freq_hz = 5000,
+        .clk_cfg = LEDC_AUTO_CLK,
     };
-    gpio_config(&bl_cfg);
-    gpio_set_level(LCD_PIN_BL, 1);
+    ledc_timer_config(&bl_timer);
+    ledc_channel_config_t bl_chan = {
+        .gpio_num = LCD_PIN_BL,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0,
+        .timer_sel = LEDC_TIMER_0,
+        .duty = 255,
+        .hpoint = 0,
+    };
+    ledc_channel_config(&bl_chan);
+    backlight_ready = true;
 
     // Hook into the shared display service: mark initialized (async mode),
     // register the frame-complete snapshot hook and start the flush task.

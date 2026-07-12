@@ -47,12 +47,15 @@ extern const bt_transport_t bt_transport_esp32;
 #endif // !BOARD_CARDPUTER
 #ifdef STATUS_DISPLAY
 #include "core/services/display/display.h"
+#include "core/services/display/menu.h"
 #include "core/input_event.h"
 #include "core/buttons.h"
 #include "display_st7789_esp32.h"
 #endif
 #ifdef BOARD_CARDPUTER
 #include "keyboard_cardputer.h"
+#include "core/services/profiles/profile.h"
+#include "profiles.h"
 extern void battery_adc_init(void);
 #endif
 #elif defined(BTSTACK_USE_NRF)
@@ -172,7 +175,9 @@ static void on_button_event(button_event_t event)
     switch (event) {
         case BUTTON_EVENT_CLICK:
             // Start/extend 60-second BT scan for additional devices
+            // (also lifts the post-disconnect scan suppression)
             printf("[app:bt2usb] Starting BT scan (60s)...\n");
+            btstack_host_suppress_scan(false);
             btstack_host_start_timed_scan(60000);
             break;
 
@@ -211,6 +216,141 @@ static void on_button_event(button_event_t event)
 
 #ifdef BOARD_CARDPUTER
 // ============================================================================
+// CARDPUTER SETTINGS MENU
+// ============================================================================
+// Opened with ESC (backtick key). Navigation: ; (up) . (down) arrows on the
+// physical keycaps, ENTER or / to select, ESC or , to go back/close.
+
+// --- Display settings (not persisted; defaults on every boot) ---
+static uint8_t  ui_brightness = 100;        // 100 -> 60 -> 30
+static uint32_t ui_dim_timeout_ms = 60000;  // 0 = never
+
+static void menu_action_disconnect(void)
+{
+    // Drop the BT link WITHOUT deleting the bond, and keep the scanner off so
+    // we don't immediately re-grab the controller while it still advertises.
+    // The pad loses its host and goes to sleep; press S later to reconnect.
+    printf("[app:bt2usb] Disconnect - letting controller sleep (scan suppressed)\n");
+    btstack_host_suppress_scan(true);
+    btstack_host_stop_scan();
+    btstack_host_disconnect_all_devices();
+    display_marquee_add("DISC");
+    menu_close();
+}
+
+static void menu_action_unpair(void)
+{
+    on_button_event(BUTTON_EVENT_HOLD);
+    display_marquee_add("UNPAIR");
+    menu_close();
+}
+
+// --- USB mode submenu ---
+static void menu_apply_mode(usb_output_mode_t m)
+{
+    menu_close();
+    if (usbd_get_mode() == m) return;
+    tud_task_ext(1, false);
+    platform_sleep_ms(50);
+    tud_task_ext(1, false);
+    printf("[app:bt2usb] Menu: switching to %s\n", usbd_get_mode_name(m));
+    usbd_set_mode(m);
+}
+
+static void menu_mode_sinput(void)  { menu_apply_mode(USB_OUTPUT_MODE_SINPUT); }
+static void menu_mode_xinput(void)  { menu_apply_mode(USB_OUTPUT_MODE_XINPUT); }
+static void menu_mode_ps3(void)     { menu_apply_mode(USB_OUTPUT_MODE_PS3); }
+static void menu_mode_ps4(void)     { menu_apply_mode(USB_OUTPUT_MODE_PS4); }
+static void menu_mode_switch(void)  { menu_apply_mode(USB_OUTPUT_MODE_SWITCH); }
+static void menu_mode_kbmouse(void) { menu_apply_mode(USB_OUTPUT_MODE_KEYBOARD_MOUSE); }
+
+static const char* menu_mode_value(void)
+{
+    return usbd_get_mode_name(usbd_get_mode());
+}
+
+static const menu_item_t mode_menu_items[] = {
+    { .label = "SInput",   .action = menu_mode_sinput },
+    { .label = "XInput",   .action = menu_mode_xinput },
+    { .label = "PS3",      .action = menu_mode_ps3 },
+    { .label = "PS4",      .action = menu_mode_ps4 },
+    { .label = "Switch",   .action = menu_mode_switch },
+    { .label = "KB/Mouse", .action = menu_mode_kbmouse },
+};
+static const menu_t mode_menu = {
+    .title = "USB MODE", .items = mode_menu_items,
+    .count = sizeof(mode_menu_items) / sizeof(mode_menu_items[0]),
+};
+
+// --- Profile submenu ---
+static void menu_profile_apply(uint8_t i)
+{
+    profile_set_active(OUTPUT_TARGET_USB_DEVICE, i);  // persists to flash
+    menu_close();
+}
+static void menu_profile_0(void) { menu_profile_apply(0); }
+static void menu_profile_1(void) { menu_profile_apply(1); }
+static void menu_profile_2(void) { menu_profile_apply(2); }
+
+static const char* menu_profile_value(void)
+{
+    return profile_get_name(OUTPUT_TARGET_USB_DEVICE,
+                            profile_get_active_index(OUTPUT_TARGET_USB_DEVICE));
+}
+
+static const menu_item_t profile_menu_items[] = {
+    { .label = "Default",  .action = menu_profile_0 },
+    { .label = "Nintendo", .action = menu_profile_1 },
+    { .label = "SwapTrig", .action = menu_profile_2 },
+};
+static const menu_t profile_menu = {
+    .title = "PROFILE", .items = profile_menu_items,
+    .count = sizeof(profile_menu_items) / sizeof(profile_menu_items[0]),
+};
+
+// --- Brightness / auto-dim (select to cycle) ---
+static const char* menu_bright_value(void)
+{
+    static char buf[6];
+    snprintf(buf, sizeof(buf), "%d%%", ui_brightness);
+    return buf;
+}
+static void menu_bright_cycle(void)
+{
+    ui_brightness = (ui_brightness == 100) ? 60 : (ui_brightness == 60) ? 30 : 100;
+    display_st7789_set_backlight(ui_brightness);
+}
+
+static const char* menu_dim_value(void)
+{
+    switch (ui_dim_timeout_ms) {
+        case 0:      return "off";
+        case 30000:  return "30s";
+        case 60000:  return "1m";
+        default:     return "5m";
+    }
+}
+static void menu_dim_cycle(void)
+{
+    ui_dim_timeout_ms = (ui_dim_timeout_ms == 30000) ? 60000
+                      : (ui_dim_timeout_ms == 60000) ? 300000
+                      : (ui_dim_timeout_ms == 300000) ? 0 : 30000;
+}
+
+static const menu_item_t root_menu_items[] = {
+    { .label = "USB mode",   .submenu = &mode_menu,    .get_value = menu_mode_value },
+    { .label = "Profile",    .submenu = &profile_menu, .get_value = menu_profile_value },
+    { .label = "Disconnect", .action = menu_action_disconnect },
+    { .label = "Unpair all", .action = menu_action_unpair },
+    { .label = "Brightness", .action = menu_bright_cycle, .get_value = menu_bright_value },
+    { .label = "Auto dim",   .action = menu_dim_cycle,    .get_value = menu_dim_value },
+};
+static const menu_t root_menu = {
+    .title = "SETTINGS", .items = root_menu_items,
+    .count = sizeof(root_menu_items) / sizeof(root_menu_items[0]),
+};
+
+// ============================================================================
 // CARDPUTER KEYBOARD BINDINGS
 // ============================================================================
 // S = start 60s BLE scan, M = cycle USB output mode, R = reset to default
@@ -219,9 +359,12 @@ static void on_button_event(button_event_t event)
 
 static uint32_t kb_unpair_down_ms = 0;
 static bool kb_unpair_fired = false;
+static uint32_t kb_last_activity_ms = 0;   // for idle backlight dimming
 
 static void on_keyboard_key(uint8_t key, bool pressed)
 {
+    kb_last_activity_ms = platform_time_ms();
+
     if (key == KB_KEY_BACKSPACE) {
         if (pressed) {
             kb_unpair_down_ms = platform_time_ms();
@@ -231,10 +374,31 @@ static void on_keyboard_key(uint8_t key, bool pressed)
     }
     if (!pressed) return;
 
+    // Menu captures navigation keys while open: ; and . are the up/down
+    // arrow keycaps, ENTER or / selects, ESC (backtick key) or , goes back
+    if (menu_is_open()) {
+        switch (key) {
+            case ';':          menu_input(MENU_BTN_UP); break;
+            case '.':          menu_input(MENU_BTN_DOWN); break;
+            case KB_KEY_ENTER:
+            case '/':          menu_input(MENU_BTN_SELECT); break;
+            case '`':
+            case ',':          menu_input(MENU_BTN_BACK); break;
+            default:           break;
+        }
+        return;
+    }
+
     switch (key) {
+        case '`':  // ESC keycap: open settings menu
+            menu_open(&root_menu);
+            break;
         case 's':
             display_marquee_add("SCAN");
             on_button_event(BUTTON_EVENT_CLICK);
+            break;
+        case 'd':  // disconnect pad (keep bond) so it can sleep
+            menu_action_disconnect();
             break;
         case 'm':
             display_marquee_add("MODE");
@@ -431,6 +595,16 @@ static void status_screen_render(uint32_t now) {
                  players[0].player_number, playersCount);
         display_text(0, 58, info);
 
+        // Controller's own battery (BLE battery service; 0 = not reported)
+        uint8_t pad_batt = oled_has_event ? oled_cached_event.battery_level : 0;
+        if (pad_batt > 0) {
+            if (pad_batt > 100) pad_batt = 100;
+            char pstr[8];
+            snprintf(pstr, sizeof(pstr), "%d%%", pad_batt % 101);
+            draw_battery_icon(170, 54, pad_batt);
+            display_text(202, 56, pstr);
+        }
+
         if (oled_has_event) {
             // Left/right sticks as position widgets
             uint32_t btns = oled_cached_event.buttons;
@@ -468,7 +642,7 @@ static void status_screen_render(uint32_t now) {
     display_marquee_render(106);
 
     display_hline(0, 120, DISPLAY_WIDTH);
-    display_text(0, 125, "S scan   M mode   R reset   DEL unpair");
+    display_text(0, 125, "S scan  D disc  M mode  ESC menu");
 }
 #endif // STATUS_DISPLAY
 
@@ -502,7 +676,11 @@ static void oled_update_display(void) {
     display_clear();
 
 #ifdef STATUS_DISPLAY
-    status_screen_render(now);
+    if (menu_is_open()) {
+        menu_render();
+    } else {
+        status_screen_render(now);
+    }
 #else
     // Line 1 (large, y=0): USB output mode
     usb_output_mode_t mode = usbd_get_mode();
@@ -562,6 +740,17 @@ void app_init(void)
     keyboard_cardputer_init();
     keyboard_cardputer_set_callback(on_keyboard_key);
     battery_adc_init();
+
+    // Button remap profiles on the USB output (persisted via profile system)
+    static const profile_config_t app_profile_config = {
+        .output_profiles = {
+            [OUTPUT_TARGET_USB_DEVICE] = &bt2usb_profile_set,
+        },
+        .shared_profiles = &bt2usb_profile_set,
+    };
+    profile_init(&app_profile_config);
+
+    menu_set_hint("\x01 ;   \x02 .   ENTER ok   ESC back");
 #else
     // Init status LED GPIO
     gpio_config_t led_cfg = {
@@ -660,6 +849,16 @@ void app_task(void)
     // Poll the Cardputer keyboard matrix + pending hold action
     keyboard_cardputer_task();
     kb_unpair_check();
+
+    // Idle backlight dimming: full brightness on controller or keyboard
+    // activity, dim to 10% after the configured timeout (menu stays bright)
+    {
+        uint32_t idle = router_ms_since_activity();
+        uint32_t kb_idle = platform_time_ms() - kb_last_activity_ms;
+        if (kb_idle < idle) idle = kb_idle;
+        bool dim = ui_dim_timeout_ms && idle > ui_dim_timeout_ms && !menu_is_open();
+        display_st7789_set_backlight(dim ? 10 : ui_brightness);
+    }
 #endif
 
     // Process Bluetooth transport

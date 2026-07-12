@@ -53,4 +53,8 @@ void menu_input(menu_button_t btn);
 // for display_clear / display_update around this.
 void menu_render(void);
 
+// Override the hint-bar text with the app's input scheme
+// (default: "A:up  B:sel  C:dn" for the FeatherWing OLED buttons).
+void menu_set_hint(const char* hint);
+
 #endif // MENU_H

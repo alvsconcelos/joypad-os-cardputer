@@ -225,6 +225,7 @@ else()
             "keyboard_cardputer.c"
             "battery_adc_esp32.c"
             "${SHARED_SRC}/core/services/display/display.c"
+            "${SHARED_SRC}/core/services/display/menu.c"
         )
     endif()
 endif()
@@ -455,10 +456,10 @@ if(APP_NEEDS_BTSTACK)
     list(APPEND ESP_REQUIRES bt)
 endif()
 
-# esp_lcd must be unconditional: ESP-IDF's early dependency-resolution pass
-# doesn't see -D cache vars like CONFIG_BOARD, so a board-conditional REQUIRES
-# never registers. Unused components are dropped at link time on other boards.
-list(APPEND ESP_REQUIRES esp_lcd)
+# esp_lcd/ledc must be unconditional: ESP-IDF's early dependency-resolution
+# pass doesn't see -D cache vars like CONFIG_BOARD, so a board-conditional
+# REQUIRES never registers. Unused components are dropped at link time.
+list(APPEND ESP_REQUIRES esp_lcd esp_driver_ledc)
 
 # ============================================================================
 # Register as ESP-IDF component
