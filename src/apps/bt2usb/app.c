@@ -54,6 +54,7 @@ extern const bt_transport_t bt_transport_esp32;
 #endif
 #ifdef BOARD_CARDPUTER
 #include "keyboard_cardputer.h"
+#include "speaker_cardputer.h"
 #include "core/services/profiles/profile.h"
 #include "profiles.h"
 extern void battery_adc_init(void);
@@ -224,6 +225,7 @@ static void on_button_event(button_event_t event)
 // --- Display settings (not persisted; defaults on every boot) ---
 static uint8_t  ui_brightness = 100;        // 100 -> 60 -> 30
 static uint32_t ui_dim_timeout_ms = 60000;  // 0 = never
+static uint8_t  ui_rumble_scale = 100;      // vibration level: 100/55/25%
 
 static void menu_action_disconnect(void)
 {
@@ -323,6 +325,19 @@ static void menu_bright_cycle(void)
     display_st7789_set_backlight(ui_brightness);
 }
 
+static const char* menu_rumble_value(void)
+{
+    switch (ui_rumble_scale) {
+        case 100: return "full";
+        case 55:  return "med";
+        default:  return "low";
+    }
+}
+static void menu_rumble_cycle(void)
+{
+    ui_rumble_scale = (ui_rumble_scale == 100) ? 55 : (ui_rumble_scale == 55) ? 25 : 100;
+}
+
 static const char* menu_dim_value(void)
 {
     switch (ui_dim_timeout_ms) {
@@ -344,6 +359,7 @@ static const menu_item_t root_menu_items[] = {
     { .label = "Profile",    .submenu = &profile_menu, .get_value = menu_profile_value },
     { .label = "Disconnect", .action = menu_action_disconnect },
     { .label = "Unpair all", .action = menu_action_unpair },
+    { .label = "Vibration",  .action = menu_rumble_cycle, .get_value = menu_rumble_value },
     { .label = "Brightness", .action = menu_bright_cycle, .get_value = menu_bright_value },
     { .label = "Auto dim",   .action = menu_dim_cycle,    .get_value = menu_dim_value },
 };
@@ -742,6 +758,7 @@ void app_init(void)
     keyboard_cardputer_init();
     keyboard_cardputer_set_callback(on_keyboard_key);
     battery_adc_init();
+    speaker_cardputer_init();
 
     // Button remap profiles on the USB output (persisted via profile system)
     static const profile_config_t app_profile_config = {
@@ -852,6 +869,25 @@ void app_task(void)
     keyboard_cardputer_task();
     kb_unpair_check();
 
+    // Event beeps: BT controller connect/disconnect and USB cable plug
+    {
+        static uint8_t spk_last_conn = 0;
+        static bool spk_last_mounted = false;
+        uint8_t conn = btstack_classic_get_connection_count();
+        if (conn > spk_last_conn) {
+            speaker_cardputer_play(SPEAKER_EVENT_BT_CONNECT);
+        } else if (conn < spk_last_conn) {
+            speaker_cardputer_play(SPEAKER_EVENT_BT_DISCONNECT);
+        }
+        spk_last_conn = conn;
+
+        bool mounted = tud_mounted();
+        if (mounted && !spk_last_mounted) {
+            speaker_cardputer_play(SPEAKER_EVENT_USB_CONNECT);
+        }
+        spk_last_mounted = mounted;
+    }
+
     // Idle backlight dimming: full brightness on controller or keyboard
     // activity, dim to 10% after the configured timeout (menu stays bright)
     {
@@ -874,6 +910,11 @@ void app_task(void)
     if (usbd_output_interface.get_feedback) {
         output_feedback_t fb;
         if (usbd_output_interface.get_feedback(&fb)) {
+#ifdef BOARD_CARDPUTER
+            // User-selected vibration level (menu: full/med/low)
+            fb.rumble_left  = (uint8_t)(((uint16_t)fb.rumble_left  * ui_rumble_scale) / 100);
+            fb.rumble_right = (uint8_t)(((uint16_t)fb.rumble_right * ui_rumble_scale) / 100);
+#endif
             for (int i = 0; i < playersCount; i++) {
                 feedback_set_rumble(i, fb.rumble_left, fb.rumble_right);
                 if (fb.led_player > 0) {

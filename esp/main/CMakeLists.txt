@@ -224,6 +224,7 @@ else()
             "display_st7789_esp32.c"
             "keyboard_cardputer.c"
             "battery_adc_esp32.c"
+            "speaker_cardputer.c"
             "${SHARED_SRC}/core/services/display/display.c"
             "${SHARED_SRC}/core/services/display/menu.c"
         )
@@ -460,7 +461,7 @@ endif()
 # esp_lcd/ledc must be unconditional: ESP-IDF's early dependency-resolution
 # pass doesn't see -D cache vars like CONFIG_BOARD, so a board-conditional
 # REQUIRES never registers. Unused components are dropped at link time.
-list(APPEND ESP_REQUIRES esp_lcd esp_driver_ledc)
+list(APPEND ESP_REQUIRES esp_lcd esp_driver_ledc esp_driver_i2s)
 
 # ============================================================================
 # Register as ESP-IDF component
