@@ -364,6 +364,7 @@ bool usbd_set_mode(usb_output_mode_t mode)
         mode != USB_OUTPUT_MODE_PS3 &&
         mode != USB_OUTPUT_MODE_PS4 &&
         mode != USB_OUTPUT_MODE_SWITCH &&
+        mode != USB_OUTPUT_MODE_SWITCH_PRO &&
         mode != USB_OUTPUT_MODE_PSCLASSIC &&
         mode != USB_OUTPUT_MODE_XBONE &&
         mode != USB_OUTPUT_MODE_XAC &&
@@ -485,7 +486,8 @@ usb_output_mode_t usbd_get_next_mode(void)
     // GameCube config mode: CDC-only, no mode cycling
     return USB_OUTPUT_MODE_CDC;
 #else
-    // Cycle through common modes: SInput → XInput → PS3 → PS4 → Switch → KB/Mouse → SInput
+    // Cycle through common modes: SInput → XInput → PS3 → PS4 → Switch →
+    // SwitchPro → KB/Mouse → SInput
     // (Skip less common: DInput, PS Classic, Xbox Original, Xbox One, XAC)
     switch (output_mode) {
         case USB_OUTPUT_MODE_SINPUT:
@@ -497,6 +499,8 @@ usb_output_mode_t usbd_get_next_mode(void)
         case USB_OUTPUT_MODE_PS4:
             return USB_OUTPUT_MODE_SWITCH;
         case USB_OUTPUT_MODE_SWITCH:
+            return USB_OUTPUT_MODE_SWITCH_PRO;
+        case USB_OUTPUT_MODE_SWITCH_PRO:
             return USB_OUTPUT_MODE_KEYBOARD_MOUSE;
         case USB_OUTPUT_MODE_KEYBOARD_MOUSE:
         default:
