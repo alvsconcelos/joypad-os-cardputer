@@ -1400,6 +1400,14 @@ static uint8_t usbd_get_rumble(void)
             }
             return 0;
         }
+        case USB_OUTPUT_MODE_SWITCH_PRO: {
+            // Switch Pro: delegate to mode interface
+            const usbd_mode_t* mode = usbd_modes[USB_OUTPUT_MODE_SWITCH_PRO];
+            if (mode && mode->get_rumble) {
+                return mode->get_rumble();
+            }
+            return 0;
+        }
         case USB_OUTPUT_MODE_PS4: {
             // PS4: delegate to mode interface
             const usbd_mode_t* mode = usbd_modes[USB_OUTPUT_MODE_PS4];
@@ -1480,6 +1488,15 @@ static bool usbd_get_feedback(output_feedback_t* fb)
         case USB_OUTPUT_MODE_PS4: {
             // PS4: delegate to mode interface
             const usbd_mode_t* mode = usbd_modes[USB_OUTPUT_MODE_PS4];
+            if (mode && mode->get_feedback) {
+                return mode->get_feedback(fb);
+            }
+            return false;
+        }
+
+        case USB_OUTPUT_MODE_SWITCH_PRO: {
+            // Switch Pro: delegate to mode interface (HD rumble decode)
+            const usbd_mode_t* mode = usbd_modes[USB_OUTPUT_MODE_SWITCH_PRO];
             if (mode && mode->get_feedback) {
                 return mode->get_feedback(fb);
             }
@@ -2186,8 +2203,12 @@ __attribute__((weak)) void app_on_console_shutdown(void)
 
 void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize)
 {
-    printf("[usbd] set_report_cb: itf=%d report_id=0x%02x type=%d len=%d mode=%d\n",
-           itf, report_id, report_type, bufsize, output_mode);
+    if (output_mode != USB_OUTPUT_MODE_SWITCH_PRO) {
+        // (SwitchPro receives a continuous ~66Hz rumble stream — logging every
+        // packet would stall the main loop on the UART)
+        printf("[usbd] set_report_cb: itf=%d report_id=0x%02x type=%d len=%d mode=%d\n",
+               itf, report_id, report_type, bufsize, output_mode);
+    }
 
     // SInput/KB/Mouse composite: route by interface
     if (output_mode == USB_OUTPUT_MODE_SINPUT ||

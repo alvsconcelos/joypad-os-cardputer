@@ -333,6 +333,13 @@ static void handle_subcommand(const uint8_t* data, uint16_t len)
             player_lights = args[0];
             queue_subcmd_reply(0x80, subcmd, NULL, 0);
             break;
+        case 0x50: {  // Get regulated voltage (battery)
+            // 0x0640 = 1600 -> 4.00V (full). Console uses this for the
+            // battery gauge alongside the nibble in every input report.
+            uint8_t volt[2] = { 0x40, 0x06 };
+            queue_subcmd_reply(0xD0, subcmd, volt, sizeof(volt));
+            break;
+        }
         case 0x38:  // Set HOME light
         case 0x40:  // Enable/disable IMU
         case 0x41:  // IMU sensitivity
