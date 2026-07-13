@@ -56,6 +56,7 @@ extern const bt_transport_t bt_transport_esp32;
 #include "keyboard_cardputer.h"
 #include "speaker_cardputer.h"
 #include "core/services/profiles/profile.h"
+#include "core/services/storage/flash.h"
 #include "profiles.h"
 extern void battery_adc_init(void);
 #endif
@@ -225,7 +226,38 @@ static void on_button_event(button_event_t event)
 // --- Display settings (not persisted; defaults on every boot) ---
 static uint8_t  ui_brightness = 100;        // 100 -> 60 -> 30
 static uint32_t ui_dim_timeout_ms = 60000;  // 0 = never
-static uint8_t  ui_rumble_scale = 100;      // vibration level: 100/55/25%
+static uint8_t  ui_rumble_scale = 100;      // vibration level: 100/40/15/0%
+
+// Motor response is nonlinear — aggressive percentage steps so the levels
+// actually feel distinct. Encoded 1-based in flash (0 = old flash = full).
+static const uint8_t rumble_levels[] = { 100, 40, 15, 0 };
+#define RUMBLE_LEVEL_COUNT 4
+
+static uint8_t rumble_level_index(void)
+{
+    for (uint8_t i = 0; i < RUMBLE_LEVEL_COUNT; i++) {
+        if (rumble_levels[i] == ui_rumble_scale) return i;
+    }
+    return 0;
+}
+
+static void rumble_scale_load(void)
+{
+    flash_t* settings = flash_get_settings();
+    if (settings && settings->rumble_scale >= 1 &&
+        settings->rumble_scale <= RUMBLE_LEVEL_COUNT) {
+        ui_rumble_scale = rumble_levels[settings->rumble_scale - 1];
+    }
+}
+
+static void rumble_scale_save(void)
+{
+    flash_t* settings = flash_get_settings();
+    if (settings) {
+        settings->rumble_scale = (uint8_t)(rumble_level_index() + 1);
+        flash_save(settings);  // debounced write
+    }
+}
 
 static void menu_action_disconnect(void)
 {
@@ -329,13 +361,15 @@ static const char* menu_rumble_value(void)
 {
     switch (ui_rumble_scale) {
         case 100: return "full";
-        case 55:  return "med";
-        default:  return "low";
+        case 40:  return "med";
+        case 15:  return "low";
+        default:  return "off";
     }
 }
 static void menu_rumble_cycle(void)
 {
-    ui_rumble_scale = (ui_rumble_scale == 100) ? 55 : (ui_rumble_scale == 55) ? 25 : 100;
+    ui_rumble_scale = rumble_levels[(rumble_level_index() + 1) % RUMBLE_LEVEL_COUNT];
+    rumble_scale_save();
 }
 
 static const char* menu_dim_value(void)
@@ -570,6 +604,31 @@ static void text_centered(uint8_t y, const char* t, uint8_t scale) {
     display_text_scaled(x, y, t, scale);
 }
 
+// --- Boot splash ---
+static uint32_t splash_until_ms = 0;
+
+static void draw_boot_splash(void) {
+    display_clear();
+
+    // Gamepad glyph: pill body with punched d-pad and face buttons
+    uint8_t cx = DISPLAY_WIDTH / 2, cy = 30;
+    display_fill_circle(cx - 28, cy, 14, true);
+    display_fill_circle(cx + 28, cy, 14, true);
+    display_fill_rect(cx - 28, cy - 14, 56, 29, true);
+    // d-pad cross (punched out, left side)
+    display_fill_rect(cx - 33, cy - 2, 13, 5, false);
+    display_fill_rect(cx - 29, cy - 6, 5, 13, false);
+    // face buttons (punched out, right side)
+    display_fill_circle(cx + 23, cy - 4, 3, false);
+    display_fill_circle(cx + 32, cy + 4, 3, false);
+
+    text_centered(56, "JOYPAD OS", 3);
+    text_centered(92, "Cardputer Edition", 1);
+    text_centered(104, "v" JOYPAD_VERSION, 1);
+
+    display_update();
+}
+
 static void status_screen_render(uint32_t now) {
     bool connected = (playersCount > 0 && players[0].dev_addr >= 0);
     bool scanning = btstack_host_is_scanning();
@@ -669,6 +728,11 @@ static void oled_update_display(void) {
     static uint32_t last_buttons = 0;
     uint32_t now = platform_time_ms();
 
+#ifdef STATUS_DISPLAY
+    // Keep the boot splash on screen briefly
+    if (splash_until_ms && now < splash_until_ms) return;
+#endif
+
     // Cache latest router output
     if (playersCount > 0 && players[0].dev_addr >= 0) {
         const input_event_t* ev = router_get_output(OUTPUT_TARGET_USB_DEVICE, 0);
@@ -755,10 +819,13 @@ void app_init(void)
 #ifdef BOARD_CARDPUTER
     // Cardputer: status via NeoPixel + ST7789 display, no plain LED GPIO
     display_st7789_init();
+    draw_boot_splash();
+    splash_until_ms = platform_time_ms() + 2500;
     keyboard_cardputer_init();
     keyboard_cardputer_set_callback(on_keyboard_key);
     battery_adc_init();
     speaker_cardputer_init();
+    rumble_scale_load();
 
     // Button remap profiles on the USB output (persisted via profile system)
     static const profile_config_t app_profile_config = {

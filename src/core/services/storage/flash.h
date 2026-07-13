@@ -107,8 +107,12 @@ typedef struct {
     // 256-byte layout is unchanged; old flashes read 0=disabled.
     uint8_t ps4_auth_log;
 
-    // Reserved for future global settings (7 bytes)
-    uint8_t reserved[7];
+    // Rumble level forwarded to bridged controllers (0=unset/full, 1=full,
+    // 2=med, 3=low, 4=off). Carved from reserved[]; old flashes read 0=full.
+    uint8_t rumble_scale;
+
+    // Reserved for future global settings (6 bytes)
+    uint8_t reserved[6];
 
     // Custom profiles (4 x 56 = 224 bytes)
     custom_profile_t profiles[CUSTOM_PROFILE_MAX_COUNT];
