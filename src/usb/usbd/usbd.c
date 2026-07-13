@@ -592,6 +592,7 @@ void usbd_init(void)
                 settings->usb_output_mode == USB_OUTPUT_MODE_PS3 ||
                 settings->usb_output_mode == USB_OUTPUT_MODE_PS4 ||
                 settings->usb_output_mode == USB_OUTPUT_MODE_SWITCH ||
+                settings->usb_output_mode == USB_OUTPUT_MODE_SWITCH_PRO ||
                 settings->usb_output_mode == USB_OUTPUT_MODE_PSCLASSIC ||
                 settings->usb_output_mode == USB_OUTPUT_MODE_XBONE ||
                 settings->usb_output_mode == USB_OUTPUT_MODE_XAC ||
@@ -662,6 +663,13 @@ void usbd_init(void)
             // Switch mode: delegate to mode interface
             if (usbd_modes[USB_OUTPUT_MODE_SWITCH] && usbd_modes[USB_OUTPUT_MODE_SWITCH]->init) {
                 usbd_modes[USB_OUTPUT_MODE_SWITCH]->init();
+            }
+            break;
+
+        case USB_OUTPUT_MODE_SWITCH_PRO:
+            // Switch Pro mode: delegate to mode interface
+            if (usbd_modes[USB_OUTPUT_MODE_SWITCH_PRO] && usbd_modes[USB_OUTPUT_MODE_SWITCH_PRO]->init) {
+                usbd_modes[USB_OUTPUT_MODE_SWITCH_PRO]->init();
             }
             break;
 
