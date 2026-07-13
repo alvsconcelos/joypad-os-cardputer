@@ -138,12 +138,6 @@ jobs:
             config_app: bt2usb
             bin_name: bt2usb
             uf2_family: "0xc47e5767"
-          - app: bt2usb_cardputer
-            idf_target: esp32s3
-            board: cardputer
-            config_app: bt2usb
-            bin_name: bt2usb
-            uf2_family: "0xc47e5767"
           - app: controller_btusb_feather_esp32s3
             idf_target: esp32s3
             board: feather_esp32s3
@@ -315,7 +309,7 @@ jobs:
           mv artifacts/*.uf2 releases/
 
           # Known board suffixes (order matters - check longer suffixes first)
-          BOARDS="cardputer feather_esp32s3 esp32s3 seeed_xiao_nrf52840 feather_nrf52840_max3421 feather_nrf52840 pico2_w pico2 pico_w rp2040_abb rp2040zero rp2350usba kb2040 feather_rp2040_usb_host_max3421 feather_rp2040_usb_host feather_rp2040_max3421 feather_rp2040 feather pico macropad"
+          BOARDS="feather_esp32s3 esp32s3 seeed_xiao_nrf52840 feather_nrf52840_max3421 feather_nrf52840 pico2_w pico2 pico_w rp2040_abb rp2040zero rp2350usba kb2040 feather_rp2040_usb_host_max3421 feather_rp2040_usb_host feather_rp2040_max3421 feather_rp2040 feather pico macropad"
 
           for file in releases/joypad_*.uf2; do
             if [ -f "$file" ]; then
