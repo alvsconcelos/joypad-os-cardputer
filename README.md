@@ -23,6 +23,22 @@
 
 ---
 
+## 🃏 M5Stack Cardputer Support (This Fork)
+
+This fork adds a full **M5Stack Cardputer** board target to the `bt2usb` app — pair a BLE controller and use the Cardputer as a standalone adapter with a status screen, keyboard shortcuts, and speaker feedback. It also includes an **experimental Nintendo Switch Pro Controller emulation mode** with working HD rumble, on top of the existing XInput/PS3/PS4/Switch/DInput/SInput outputs.
+
+**Built almost entirely with AI (Claude / Claude Code).** I don't have deep C/embedded expertise — this is a hobby project where I described what I wanted and worked through the implementation with an AI assistant, testing everything on real hardware along the way. Treat the code accordingly: it works on my Cardputer, but it hasn't been audited by an experienced firmware developer.
+
+**No warranty of any kind.** This touches USB descriptors, Bluetooth pairing, and vendor protocol emulation — use at your own risk. I'm not responsible for bricked boards, unpaired controllers, or anything else that goes sideways.
+
+**Updates are best-effort.** I add things when I have time and feel like it — this isn't a maintained product with a roadmap or SLA. Some features (like the Switch Pro mode) are explicitly experimental and may have rough edges.
+
+**Contributions welcome — tested ones.** If you find a bug or want to add something, PRs are very appreciated, but please test on real hardware before opening one. I'd rather merge less, working code than more, broken code I can't debug myself.
+
+See [`docs/platforms/esp32.md`](docs/platforms/esp32.md) for build instructions and hardware details.
+
+---
+
 ## 🚀 Differences from Original Repository
 
 This fork of **Joypad OS** adds support for **PlayStation 4 (DS4) Emulation with Local Authentication**. 
