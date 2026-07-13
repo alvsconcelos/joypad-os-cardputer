@@ -55,6 +55,7 @@ extern const bt_transport_t bt_transport_esp32;
 #ifdef BOARD_CARDPUTER
 #include "keyboard_cardputer.h"
 #include "speaker_cardputer.h"
+#include "esp_system.h"
 #include "core/services/profiles/profile.h"
 #include "core/services/storage/flash.h"
 #include "profiles.h"
@@ -819,8 +820,12 @@ void app_init(void)
 #ifdef BOARD_CARDPUTER
     // Cardputer: status via NeoPixel + ST7789 display, no plain LED GPIO
     display_st7789_init();
-    draw_boot_splash();
-    splash_until_ms = platform_time_ms() + 2500;
+    // Splash only on a real power-on: USB mode changes reboot the device
+    // (esp_restart → ESP_RST_SW) and shouldn't replay the boot screen
+    if (esp_reset_reason() != ESP_RST_SW) {
+        draw_boot_splash();
+        splash_until_ms = platform_time_ms() + 800;
+    }
     keyboard_cardputer_init();
     keyboard_cardputer_set_callback(on_keyboard_key);
     battery_adc_init();
