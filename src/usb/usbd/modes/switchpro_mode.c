@@ -36,6 +36,7 @@ static uint16_t stick_lx = 0x800, stick_ly = 0x800;
 static uint16_t stick_rx = 0x800, stick_ry = 0x800;
 static uint8_t  btn_right = 0, btn_shared = 0, btn_left = 0;
 static uint8_t  battery_nibble = 8;   // 8 = full
+static uint8_t  pad_battery_pct = 100;  // bridged pad battery for subcmd 0x50
 
 // Protocol state
 static bool     usb_forced = false;      // 0x80 0x04 received
@@ -150,27 +151,56 @@ static void mac_init(void)
 // RUMBLE DECODE (HD rumble → simple amplitude per side)
 // ============================================================================
 // 4 bytes per side: [hf_freq_lo, hf_amp(+freq msb in bit0), lf_freq(+amp msb
-// in bit7), lf_amp]. Neutral = 00 01 40 40. We only need amplitude: take the
-// stronger of the high/low band and scale to 0-255.
+// in bit7), lf_amp]. Neutral = 00 01 40 40.
+//
+// HD rumble amplitude is LOG-encoded (~32 code steps per doubling); decoding
+// it linearly makes weak effects feel near-maximum. amp_table[] inverts the
+// curve: index 0..100 → real amplitude 0..255 (amp = 255 * 2^((i-100)/16)).
+// HF index = encoded/2; LF index = (byte3-0x40)*2 + msb bit from byte2.
+
+static const uint8_t amp_table[101] = {
+      0,   3,   4,   4,   4,   4,   4,   5,   5,   5,
+      5,   5,   6,   6,   6,   6,   7,   7,   7,   8,
+      8,   8,   9,   9,   9,  10,  10,  11,  11,  12,
+     12,  13,  13,  14,  15,  15,  16,  17,  17,  18,
+     19,  20,  21,  22,  23,  24,  25,  26,  27,  28,
+     29,  31,  32,  33,  35,  36,  38,  40,  41,  43,
+     45,  47,  49,  51,  54,  56,  58,  61,  64,  67,
+     70,  73,  76,  79,  83,  86,  90,  94,  98, 103,
+    107, 112, 117, 122, 128, 133, 139, 145, 152, 158,
+    165, 173, 180, 188, 197, 205, 214, 224, 234, 244,
+    255,
+};
 
 static uint8_t decode_rumble_amp(const uint8_t* r)
 {
-    uint8_t hf_amp = r[1] & 0xFE;             // 0x00..0xC8
-    if (hf_amp > 0xC8) hf_amp = 0xC8;
-    uint16_t hf = ((uint16_t)hf_amp * 255) / 0xC8;
+    uint8_t hf_enc = r[1] & 0xFE;             // 0x00..0xC8, even
+    if (hf_enc > 0xC8) hf_enc = 0xC8;
+    uint8_t hf_idx = hf_enc >> 1;             // 0..100
 
-    uint8_t lf_raw = r[3] & 0x7F;             // 0x40 = zero amplitude
-    uint16_t lf = (lf_raw > 0x40) ? (((uint16_t)(lf_raw - 0x40) * 255) / 0x32) : 0;
-    if (lf > 255) lf = 255;
+    uint8_t lf_raw = r[3] & 0x7F;             // 0x40..0x72
+    uint8_t lf_idx = 0;
+    if (lf_raw > 0x40) {
+        uint16_t idx = (uint16_t)(lf_raw - 0x40) * 2 + (r[2] >> 7);
+        lf_idx = (idx > 100) ? 100 : (uint8_t)idx;
+    }
 
-    uint16_t amp = (hf > lf) ? hf : lf;
-    return (uint8_t)((amp > 255) ? 255 : amp);
+    uint8_t idx = (hf_idx > lf_idx) ? hf_idx : lf_idx;
+    return amp_table[idx];
 }
 
 static void rumble_update(const uint8_t* rumble8)
 {
-    rumble_left  = decode_rumble_amp(rumble8);
-    rumble_right = decode_rumble_amp(rumble8 + 4);
+    uint8_t l = decode_rumble_amp(rumble8);
+    uint8_t r = decode_rumble_amp(rumble8 + 4);
+
+    // Quantize to 8 levels (zero stays exact): the console re-sends the
+    // envelope at ~66Hz with tiny amplitude changes, and forwarding every
+    // change floods the BLE link to the controller — that's what made the
+    // rumble lag behind the game. Coarse steps cut the BLE writes to only
+    // meaningful transitions.
+    rumble_left  = l ? (uint8_t)((l & 0xE0) | 0x1F) : 0;
+    rumble_right = r ? (uint8_t)((r & 0xE0) | 0x1F) : 0;
 }
 
 // ============================================================================
@@ -334,9 +364,11 @@ static void handle_subcommand(const uint8_t* data, uint16_t len)
             queue_subcmd_reply(0x80, subcmd, NULL, 0);
             break;
         case 0x50: {  // Get regulated voltage (battery)
-            // 0x0640 = 1600 -> 4.00V (full). Console uses this for the
-            // battery gauge alongside the nibble in every input report.
-            uint8_t volt[2] = { 0x40, 0x06 };
+            // Console maps voltage to the battery gauge (unit = 2.5mV).
+            // Report the bridged pad's real level as 3.3V (0%) .. 4.2V (100%).
+            uint16_t mv = 3300 + ((uint16_t)pad_battery_pct * 9);
+            uint16_t units = (uint16_t)(((uint32_t)mv * 2) / 5);
+            uint8_t volt[2] = { (uint8_t)(units & 0xFF), (uint8_t)(units >> 8) };
             queue_subcmd_reply(0xD0, subcmd, volt, sizeof(volt));
             break;
         }
@@ -411,6 +443,7 @@ static bool switchpro_mode_send_report(uint8_t player_index,
 
     // Battery passthrough from the bridged controller (0 = unknown → full)
     uint8_t lvl = event->battery_level;
+    pad_battery_pct = (lvl == 0 || lvl > 100) ? 100 : lvl;
     battery_nibble = (lvl == 0) ? 8 : (lvl >= 75) ? 8 : (lvl >= 50) ? 6
                    : (lvl >= 25) ? 4 : 2;
 
