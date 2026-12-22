@@ -48,6 +48,10 @@ build:
 UF2CONV := tools/uf2conv.py
 UF2_FAMILY := 0xc47e5767
 UF2_VOLUME := /Volumes/FTHRS3BOOT
+ifeq ($(BOARD),cardputer)
+# M5Stack Cardputer's TinyUF2 drive is named M5S3BOOT (M5StampS3 core).
+UF2_VOLUME := /Volumes/M5S3BOOT
+endif
 # ESP-IDF project name matches CONFIG_APP (from CMakeLists.txt)
 BUILD_APP := build/joypad_$(CONFIG_APP).bin
 BUILD_UF2 := build/joypad_$(CONFIG_APP).uf2

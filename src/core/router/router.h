@@ -48,6 +48,8 @@ typedef enum {
     INPUT_SOURCE_NATIVE_WII,
     INPUT_SOURCE_NATIVE_PSX,        // PS1/PS2 controller (bit-bang SIO)
     INPUT_SOURCE_NATIVE_PCE,        // PCEngine/TG-16 controller (bit-bang mux)
+    INPUT_SOURCE_NATIVE_JAGUAR,     // Atari Jaguar controller (bit-bang matrix)
+    INPUT_SOURCE_NATIVE_24G,        // nRF24L01+ / SF30 2.4G wireless receiver
     INPUT_SOURCE_GPIO,
     INPUT_SOURCE_SENSORS,
     INPUT_SOURCE_I2C_PEER,
@@ -70,6 +72,7 @@ typedef enum {
     OUTPUT_TARGET_UART,             // UART bridge to ESP32/other MCU
     OUTPUT_TARGET_WII_EXTENSION,              // Wii extension I2C slave (bt2wiiex apps)
     OUTPUT_TARGET_AMIGA,
+    OUTPUT_TARGET_REMOTE_PLAY,      // PS Remote Play (WiFi) — usb2wifi app
     OUTPUT_TARGET_COUNT             // Must be last — used to size arrays
 } output_target_t;
 
@@ -156,6 +159,10 @@ void router_set_onboard_battery(int percent, bool charging);
 int  router_onboard_battery_percent(void);
 bool router_onboard_battery_charging(void);
 
+// Last-reported battery for a routed input device (by dev_addr). Returns true
+// and fills level (0-100) / charging when available; level 0 = not reported.
+bool router_get_device_battery(uint8_t dev_addr, uint8_t* level, bool* charging);
+
 // This device's OWN IMU motion (controller-style apps with an onboard IMU, e.g.
 // XIAO Sense LSM6DS3TR-C). Stamped into output states that have no input-device
 // motion, so the SInput report carries accel/gyro. accel/gyro are int16 scaled
@@ -183,12 +190,41 @@ void router_get_motion_remap(int out[3]);
 void router_set_inject_buttons(uint32_t buttons);
 uint32_t router_get_inject_buttons(void);
 
+// Host-injected analog (INPUT.INJECT "analog"). Seven axes in input_event_t
+// order: LX, LY, RX, RY, L2, R2, RZ. Merged into every real input event the
+// same way the buttons are, taking whichever value sits further from the axis
+// resting position — so an injected stick and a real one cannot cancel each
+// other out, and a released trigger never beats a real pull. Pass NULL to stop
+// injecting analog entirely, which is not the same as passing a neutral array:
+// neutral still overrides a real stick that is barely off centre.
+void router_set_inject_analog(const uint8_t* analog);
+bool router_get_inject_analog(uint8_t* out);
+
+// Address the router sees synthetic input arrive from, so a heartbeat event can
+// be told apart from a real controller's.
+#define ROUTER_INJECT_ADDR 0xD8
+
+// Keeps injected input flowing when nothing else is attached.
+//
+// Injection is an overlay on real input events, so with no controller plugged
+// into the device there is nothing to overlay and the injected state never
+// reaches the output at all. This submits a synthetic event to carry it, but
+// only while no real input is arriving — with a controller attached its events
+// carry the injection already, and adding a second source would double it.
+//
+// Call from the main loop; it rate-limits itself.
+void router_inject_task(void);
+
 // Set global d-pad mode (applies to all inputs in router)
 // 0=d-pad, 1=left stick, 2=right stick
 void router_set_dpad_mode(uint8_t mode);
 
 // Set global shoulder swap (L1<->L2, R1<->R2) applied to all inputs.
 void router_set_shoulder_swap(bool on);
+
+// Live d-pad mode / shoulder-swap state (reflects hotkey + CDC changes at once).
+uint8_t router_get_dpad_mode(void);
+bool router_get_shoulder_swap(void);
 
 // Set button combo hotkeys (up to ROUTER_COMBO_MAX)
 // input_mask: buttons that must all be held (0 = disabled)
@@ -280,6 +316,12 @@ void router_reset_outputs(void);
 // Call this BEFORE removing the player from the player manager
 void router_device_disconnected(uint8_t dev_addr, int8_t instance);
 
+// Register a device as a player immediately on connect (no button press
+// needed). Used by builds that define CONFIG_REGISTER_ON_CONNECT (e.g. the
+// usb2neogeo_te tournament app); default apps keep press-to-join.
+void router_register_device(uint8_t dev_addr, uint8_t instance,
+                            input_transport_t transport, const char* name);
+
 // ============================================================================
 // OUTPUT TAP (Push-based notification)
 // ============================================================================
@@ -306,9 +348,20 @@ void router_set_tap_exclusive(output_target_t output, router_tap_callback_t call
 // ============================================================================
 
 // Output state structure (replaces players[] array)
+//
+// Cross-core handoff: Core 0 (input) produces, Core 1 (PIO console output)
+// consumes. `seq` is a seqlock version counter guarding `current_state` against
+// torn reads — the console could otherwise poll mid-write and get a frame with
+// some fields new and some stale (e.g. new buttons + old stick). Even = stable,
+// odd = write-in-progress; it increments by 2 per publish. A plain `volatile
+// uint32_t` (aligned 32-bit access is atomic on every target; RP2040's M0+ has
+// no CAS but needs none here — single writer per slot) plus __atomic_thread_fence
+// release/acquire barriers. Producers MUST write via router_publish(); consumers
+// read via router_get_output() (see router.c). Do not touch `current_state`
+// directly across cores.
 typedef struct {
-    input_event_t current_state;    // Latest event (atomic write)
-    volatile bool updated;           // New data flag
+    input_event_t current_state;    // Latest event (seqlock-protected payload)
+    volatile uint32_t seq;           // Seqlock version (even=stable, odd=writing)
     uint8_t player_id;               // Player slot assignment
     input_source_t source;           // Source of this input (for priority)
 } output_state_t;

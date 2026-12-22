@@ -7,4 +7,12 @@ if [ -n "$_idf_env" ]; then
     export IDF_PYTHON_ENV_PATH="$_idf_env"
 fi
 unset _idf_env
-source "$HOME/esp-idf/export.sh"
+# Make export.sh work under POSIX sh (Debian dash runs Make recipes with
+# /bin/sh): export.sh locates ESP-IDF via bash's BASH_SOURCE, or via an
+# explicit IDF_PATH + IDF_PATH_FORCE when sourced from another shell.
+export IDF_PATH="${IDF_PATH:-$HOME/esp-idf}"
+if [ -z "${BASH_SOURCE-}" ]; then
+    export IDF_PATH_FORCE=1
+fi
+# shellcheck disable=SC1091
+. "$IDF_PATH/export.sh"

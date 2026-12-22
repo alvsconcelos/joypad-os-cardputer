@@ -663,6 +663,14 @@ class CDCProtocol {
         return this.sendCommand('BLE.MODE.LIST');
     }
 
+    async getWirelessPolicy() {
+        return this.sendCommand('WIRELESS.POLICY.GET');
+    }
+
+    async setWirelessPolicy(policy) {
+        return this.sendCommand('WIRELESS.POLICY.SET', { policy });
+    }
+
     // Unified Profile methods (supports both built-in and custom profiles)
     async listProfiles() {
         return this.sendCommand('PROFILE.LIST');
@@ -682,6 +690,14 @@ class CDCProtocol {
 
     async deleteProfile(index) {
         return this.sendCommand('PROFILE.DELETE', { index });
+    }
+
+    async disableProfile(index, disabled) {
+        return this.sendCommand('PROFILE.DISABLE', { index, disabled });
+    }
+
+    async getProfileModes() {
+        return this.sendCommand('PROFILE.MODES');
     }
 
     async cloneProfile(index, name) {
@@ -760,6 +776,10 @@ class CDCProtocol {
 
     async setDpadMode(mode) {
         return this.sendCommand('ROUTER.DPAD.SET', { mode });
+    }
+
+    async setShoulderSwap(enable) {
+        return this.sendCommand('ROUTER.SHOULDER.SET', { enable });
     }
 
     // Pad GPIO Config
