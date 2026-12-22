@@ -35,7 +35,7 @@ make flash-bt2usb_cardputer     # build + flash via TinyUF2 drive (M5S3BOOT)
 make flash-uf2-bt2usb_cardputer # build + copy the .uf2 to /Volumes/M5S3BOOT
 ```
 
-The release artifact is `releases/joypad_os_<version>_bt2usb_cardputer.uf2` (for example `releases/joypad_os_2.5.0_bt2usb_cardputer.uf2`).
+The release artifact is `releases/joypad_os_<version>_bt2usb_cardputer.uf2` when built with `RELEASE_VERSION=2.5.0` (for example `releases/joypad_os_2.5.0_bt2usb_cardputer.uf2`); without `RELEASE_VERSION` the file is named with the short commit hash instead (`joypad_os_<commit>_bt2usb_cardputer.uf2`).
 
 See [`docs/platforms/esp32.md`](docs/platforms/esp32.md) for TinyUF2 setup and full board details. A prebuilt `.bin` works with M5Burner / M5Launcher too.
 

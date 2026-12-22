@@ -269,7 +269,7 @@ static void handle_usb_command(const uint8_t* data, uint16_t len)
 {
     (void)len;
     uint8_t cmd = data[0];
-    uint8_t reply[8];
+    uint8_t reply[9];
 
     switch (cmd) {
         case 0x01: {  // Request connection status + MAC
