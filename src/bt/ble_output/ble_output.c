@@ -12,6 +12,9 @@
 #include "ble_output_keyboard.h"
 #include "ble_output_mouse.h"
 #include "ble_output_xbox.h"
+#ifdef CONFIG_BT_CLASSIC_OUTPUT
+#include "switch_bt/switch_bt.h"
+#endif
 #include "ble_nus.h"
 #include "ble_gamepad.h"  // Generated from ble_gamepad.gatt by compile_gatt.py
 
@@ -24,6 +27,7 @@ extern const uint8_t *ble_xbox_profile_data;
 #include "core/services/players/feedback.h"
 #include "core/services/storage/flash.h"
 #include "usb/usbd/cdc/cdc_commands.h"
+#include "usb/usbd/usbd.h"
 #include "platform/platform.h"
 
 // Forward declare to avoid pulling in manager.h (TinyUSB type conflicts)
@@ -277,7 +281,53 @@ static bool sleep_wake_active_high = false;
 extern bool tud_mounted(void);
 static bool ble_usb_host(void)
 {
+    // Runtime wireless policy (flash, live-settable over CDC): under
+    // WIRELESS_POLICY_USB with a USB data host connected, input is routed
+    // only to USB — the BLE link stays connected and advertising, it just
+    // stops carrying input (mirror image of WIRELESS_POLICY_BLE, which mutes
+    // USB input while a BLE host is subscribed). BOTH (the default) routes
+    // to both. Nothing ever disconnects the BT link over this.
+    const flash_t *settings = flash_get_settings();
+    if (!settings || settings->wireless_policy != WIRELESS_POLICY_USB) {
+        return false;
+    }
+    // CDC-only USB is a config/debug link, not a controller role — BLE keeps
+    // carrying input. HID modes = the USB host owns the input stream.
+    if (usbd_get_mode() == USB_OUTPUT_MODE_CDC) return false;
     return platform_usb_powered() && tud_mounted();
+}
+
+// Mute filter for the BLE send paths under WIRELESS_POLICY_USB. Router events
+// are consume-once, so the tasks still consume (and CDC-stream) every event —
+// this decides whether it reaches BLE. On the mute edge a neutral report goes
+// out once so the BLE host doesn't hold whatever was pressed last.
+static const input_event_t ble_neutral_event = {
+    .type = INPUT_TYPE_GAMEPAD,
+    .analog = { 128, 128, 128, 128, 0, 0, 0, 0 },
+};
+static bool ble_mute_active = false;
+static const input_event_t *ble_mute_filter(const input_event_t *event)
+{
+    if (!ble_usb_host()) {
+        ble_mute_active = false;
+        return event;
+    }
+    if (!ble_mute_active) {
+        ble_mute_active = true;
+        return &ble_neutral_event;   // release everything on the BLE side
+    }
+    return NULL;                     // muted: consumed, not forwarded
+}
+
+// Strong override of usbd.c's weak default: under WIRELESS_POLICY_BLE, USB
+// input reports are suppressed while a BLE host is subscribed (USB stays
+// enumerated as a fallback and CDC keeps working). Mirrors USB dominance:
+// the dominant side only wins while its host is actually present.
+bool ble_output_suppresses_usb(void)
+{
+    const flash_t *settings = flash_get_settings();
+    return settings && settings->wireless_policy == WIRELESS_POLICY_BLE &&
+           ble_output_is_connected();
 }
 
 // Tracked advertising state so we can enable/disable idempotently.
@@ -309,6 +359,9 @@ static ble_xbox_report_t pending_xbox;
 static sinput_report_t pending_sinput;
 static uint8_t pending_feature[63];       // SInput feature response payload
 static uint16_t pending_feature_len;
+// Input state arrived while a feature response was queued: pending_sinput holds
+// it (the router hands out each event exactly once), send it after the feature.
+static volatile bool sinput_input_after_feature = false;
 
 // Last sent reports (for change detection)
 static ble_gamepad_report_t last_sent_gamepad;
@@ -370,6 +423,85 @@ static ble_output_mode_t current_mode = BLE_MODE_STANDARD;
 static btstack_packet_callback_registration_t hci_event_callback_registration;
 static btstack_packet_callback_registration_t sm_event_callback_registration;
 
+// Diagnostic stage marker — strong implementation on nRF writes a noinit RAM
+// ring that survives resets (nrf/src/main.c); weak no-op everywhere else.
+__attribute__((weak)) void bt_diag_mark(uint32_t code) { (void)code; }
+
+// Raw LE link handle from connection-complete (see LE_META case): valid even
+// before the HID-subscription handshake that sets con_handle.
+static uint16_t last_le_handle = 0xFFFF;  // HCI_CON_HANDLE_INVALID
+
+// Pairing-safety state for the USB-dominance enforcement: yanking the link
+// with gap_disconnect while SM pairing / encryption setup is in flight
+// crashed the controller hard (silent reset, RESETREAS=0) on nRF52840.
+// Dominance must wait for pairing to finish and give a fresh link a grace
+// window before disconnecting it.
+// (Dominance no longer disconnects at all — policy only mutes the input
+// stream — but the pairing/link state stays tracked for diagnostics and any
+// future path that must not touch a young or pairing link.)
+static volatile bool sm_pairing_active = false;
+static uint32_t link_up_ms = 0;
+
+// ---------------------------------------------------------------------------
+// Cross-thread send marshalling. On multi-threaded ports (nRF/ESP32) BTstack
+// runs in its own thread, and the ble_output_task_* senders run in the app
+// main loop. hids_device_request_can_send_now_event() can send SYNCHRONOUSLY
+// in the caller's context when ATT is free, racing the BTstack thread for the
+// single HCI TX buffer — hci_reserve_packet_buffer() double-reserve assert,
+// device dead (this killed every BLE HID session on the Makerdiary dongle the
+// moment a host subscribed). Marshal the request onto the BTstack run-loop
+// thread; coalesce because pending_* already holds the latest report.
+// ---------------------------------------------------------------------------
+#if defined(BTSTACK_USE_NRF) || defined(BTSTACK_USE_ESP32)
+static btstack_context_callback_registration_t send_req_marshal;
+static volatile bool send_req_queued = false;
+static volatile uint16_t send_req_handle;
+
+static void request_send_on_btstack_thread(void *context)
+{
+    (void)context;
+    // Clear BEFORE requesting so a task-side set that lands mid-callback
+    // queues a fresh marshal instead of being swallowed.
+    send_req_queued = false;
+    uint16_t h = send_req_handle;
+    if (h != HCI_CON_HANDLE_INVALID) {
+        hids_device_request_can_send_now_event(h);
+    }
+}
+
+static void ble_request_can_send_now(uint16_t handle)
+{
+    send_req_handle = handle;
+    if (send_req_queued) return;  // marshal already in flight; it sends latest
+    send_req_queued = true;
+    send_req_marshal.callback = &request_send_on_btstack_thread;
+    send_req_marshal.context = NULL;
+    btstack_run_loop_execute_on_main_thread(&send_req_marshal);
+}
+#else
+// Single-threaded ports (Pico W): direct call, same context as BTstack.
+static void ble_request_can_send_now(uint16_t handle)
+{
+    hids_device_request_can_send_now_event(handle);
+}
+#endif
+
+// Bench tool (BLE.PAIR): send an SM Security Request on the live link so the
+// central initiates pairing. Must run in the BTstack context (NUS command
+// path does).
+void ble_output_request_pairing(void)
+{
+    uint16_t h = (con_handle != HCI_CON_HANDLE_INVALID) ? con_handle
+                                                        : last_le_handle;
+    if (h != HCI_CON_HANDLE_INVALID) {
+        printf("[ble_output] requesting SM pairing (handle=0x%04x)\n", h);
+        bt_diag_mark(0xC1000099u);
+        sm_request_pairing(h);
+    } else {
+        printf("[ble_output] BLE.PAIR: no connection\n");
+    }
+}
+
 // ============================================================================
 // ADVERTISING DATA
 // ============================================================================
@@ -388,6 +520,14 @@ static const uint8_t adv_data_standard[] = {
     ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE >> 8,
     // Appearance: Gamepad (0x03C4)
     0x03, BLUETOOTH_DATA_TYPE_APPEARANCE, 0xC4, 0x03,
+    // 128-bit Service UUIDs: Nordic UART (NUS). Advertising it lets host apps
+    // retrieve the connected peripheral by this UUID even while the OS owns
+    // the HID service (CoreBluetooth's retrieve filter matches ADVERTISED
+    // services) — the MouthPad-style companion-app pattern. Also enables
+    // WebBluetooth discovery. 11 + 18 = 29 bytes, fits the 31-byte cap.
+    0x11, BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS,
+    0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0,
+    0x93, 0xF3, 0xA3, 0xB5, 0x01, 0x00, 0x40, 0x6E,
 };
 
 // Scan response carries the complete local name (21 bytes, fits in 31).
@@ -471,9 +611,13 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
     switch (hci_event_packet_get_type(packet)) {
         case HCI_EVENT_DISCONNECTION_COMPLETE: {
             uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
+            bt_diag_mark(0xC0D00000u | reason);
             con_handle = HCI_CON_HANDLE_INVALID;
+            last_le_handle = HCI_CON_HANDLE_INVALID;
+            sm_pairing_active = false;
             ble_connected = false;
             pending_type = PENDING_NONE;
+            sinput_input_after_feature = false;
 
             // Distinguish a deliberate host disconnect from a dropped link:
             //   0x13 = remote user terminated   (host "disconnected")
@@ -482,14 +626,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             // On a deliberate disconnect, power down instead of re-advertising
             // — otherwise a bonded host (e.g. macOS) just auto-reconnects and
             // hogs the link. A dropped link keeps advertising so we reconnect.
-            // USB is dominant: if a USB data host is connected, stay off — no
-            // re-advertise, no sleep (the device is usable over USB).
-            if (ble_usb_host()) {
-                adv_on = false;  // the link drop already stopped advertising
-                printf("[ble_output] Disconnected (reason 0x%02x), USB host present — BT off\n", reason);
-                break;
-            }
-
+            // (Wireless policy never turns BT off — USB-dominant only mutes
+            // the input stream, see ble_mute_filter.)
             bool deliberate = (reason == 0x13 || reason == 0x16);
             if (deliberate && sleep_wake_pin >= 0) {
                 // platform_deep_sleep() powers down (and never returns) on
@@ -504,17 +642,45 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             break;
         }
 
+        case HCI_EVENT_LE_META:
+            if (hci_event_le_meta_get_subevent_code(packet) ==
+                HCI_SUBEVENT_LE_CONNECTION_COMPLETE) {
+                bt_diag_mark(0xC0C00001u);
+                // Track the raw link handle: con_handle proper is only set
+                // once the host subscribes to HID reports, but BLE.PAIR needs
+                // a handle for a bare GATT client (e.g. CoreBluetooth, which
+                // never touches the hidden HID service).
+                last_le_handle =
+                    hci_subevent_le_connection_complete_get_connection_handle(packet);
+                link_up_ms = btstack_run_loop_get_time_ms();
+            }
+            break;
+
+        case SM_EVENT_PAIRING_STARTED:
+            bt_diag_mark(0xC1000010u);
+            sm_pairing_active = true;
+            break;
+
+        case SM_EVENT_PAIRING_COMPLETE:
+            bt_diag_mark(0xC1001100u |
+                         sm_event_pairing_complete_get_status(packet));
+            sm_pairing_active = false;
+            break;
+
         case SM_EVENT_JUST_WORKS_REQUEST:
+            bt_diag_mark(0xC1000001u);
             sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
             break;
 
         case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
+            bt_diag_mark(0xC1000002u);
             sm_numeric_comparison_confirm(sm_event_passkey_display_number_get_handle(packet));
             break;
 
         case HCI_EVENT_HIDS_META:
             switch (hci_event_hids_meta_get_subevent_code(packet)) {
                 case HIDS_SUBEVENT_INPUT_REPORT_ENABLE:
+                    bt_diag_mark(0xC2000001u);
                     con_handle = hids_subevent_input_report_enable_get_con_handle(packet);
                     ble_connected = true;
                     printf("[ble_output] BLE connected (handle=0x%04x)\n", con_handle);
@@ -523,6 +689,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                     break;
 
                 case HIDS_SUBEVENT_CAN_SEND_NOW:
+                    bt_diag_mark(0xB2000000u | (uint32_t)pending_type);
                     if (pending_type != PENDING_NONE && con_handle != HCI_CON_HANDLE_INVALID) {
                         switch (pending_type) {
                             case PENDING_GAMEPAD:
@@ -541,7 +708,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                                 last_sent_mouse = pending_mouse;
                                 break;
                             case PENDING_XBOX:
-                                hids_device_send_input_report_for_id(con_handle, 3,
+                                // Real Series X pads use INPUT report ID 1
+                                // (rumble OUTPUT is ID 3)
+                                hids_device_send_input_report_for_id(con_handle, 1,
                                     (const uint8_t *)&pending_xbox, sizeof(pending_xbox));
                                 last_sent_xbox = pending_xbox;
                                 break;
@@ -561,7 +730,17 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                             default:
                                 break;
                         }
+                        bool sent_feature = (pending_type == PENDING_SINPUT_FEATURE);
                         pending_type = PENDING_NONE;
+                        // Input state consumed while the feature was in flight
+                        // (router hands out each event exactly once — it can't
+                        // be re-read): send it now or it's lost.
+                        if (sent_feature && sinput_input_after_feature) {
+                            sinput_input_after_feature = false;
+                            pending_type = PENDING_SINPUT;
+                            // Already on the BTstack thread: request directly.
+                            hids_device_request_can_send_now_event(con_handle);
+                        }
                     }
                     break;
 
@@ -618,12 +797,25 @@ void ble_output_init(void)
     if (settings && settings->ble_output_mode < BLE_MODE_COUNT) {
         current_mode = (ble_output_mode_t)settings->ble_output_mode;
     }
+    // A persisted mode this build doesn't offer (e.g. Standard BLE hidden by
+    // default, Switch-BT on a BLE-only radio) falls back to SInput.
+    if (!ble_output_mode_available(current_mode)) {
+        current_mode = BLE_MODE_SINPUT;
+    }
 
-#ifdef CONFIG_CONTROLLER_BTUSB
-    // controller_btusb is a gamepad and (on builds like the tucked-away XIAO)
-    // has no practical USB/CDC access to switch modes — SInput is THE BLE device
-    // mode here, carrying buttons + gyro/accel + battery to SDL/Steam.
-    current_mode = BLE_MODE_SINPUT;
+#ifdef CONFIG_UNIVERSAL
+    // universal is a gamepad and (on builds like the tucked-away XIAO)
+    // has no practical USB/CDC access to switch modes — SInput is the DEFAULT
+    // BLE device mode here, carrying buttons + gyro/accel + battery to
+    // SDL/Steam. But honor an EXPLICIT selection (BLE.MODE.SET / web config,
+    // marked by ble_mode_saved) and an explicitly-selected Switch-BT mode —
+    // otherwise the mode selector is a silent no-op on this app.
+    if (!(settings && settings->ble_mode_saved)) {
+#ifdef CONFIG_BT_CLASSIC_OUTPUT
+        if (current_mode != BLE_MODE_SWITCH_BT)
+#endif
+            current_mode = BLE_MODE_SINPUT;
+    }
 #endif
 
     printf("[ble_output] Initializing BLE output (mode: %s)\n",
@@ -647,6 +839,10 @@ void ble_output_init(void)
     pending_xbox.rx = 32768;
     pending_xbox.ry = 32768;
     last_sent_xbox = pending_xbox;
+
+#ifdef CONFIG_BT_CLASSIC_OUTPUT
+    if (current_mode == BLE_MODE_SWITCH_BT) switch_bt_init();
+#endif
 }
 
 // ATT write callback — debug logging for all GATT writes
@@ -690,18 +886,11 @@ static btstack_timer_source_t usb_dom_timer;
 
 static void usb_dom_timer_handler(btstack_timer_source_t *ts)
 {
-    if (ble_usb_host()) {
-        // A USB data host is connected → BT yields: drop any link and stop
-        // advertising. The disconnect handler sees the host and stays off.
-        if (con_handle != HCI_CON_HANDLE_INVALID) {
-            gap_disconnect(con_handle);
-        }
-        set_adv(false);
-    } else {
-        // No USB host → normal BT logic: advertise whenever not connected.
-        if (con_handle == HCI_CON_HANDLE_INVALID) {
-            set_adv(true);
-        }
+    // Wireless policy never drops the BT link (USB-dominant only mutes the
+    // input stream — see ble_mute_filter); this timer is just a safety net
+    // that keeps advertising alive whenever nothing is connected.
+    if (con_handle == HCI_CON_HANDLE_INVALID) {
+        set_adv(true);
     }
     btstack_run_loop_set_timer(ts, 500);
     btstack_run_loop_add_timer(ts);
@@ -710,6 +899,9 @@ static void usb_dom_timer_handler(btstack_timer_source_t *ts)
 // Called after bt_init() — BTstack must be running before GATT/GAP setup
 void ble_output_late_init(void)
 {
+#ifdef CONFIG_BT_CLASSIC_OUTPUT
+    if (current_mode == BLE_MODE_SWITCH_BT) { switch_bt_late_init(); return; }
+#endif
     printf("[ble_output] Setting up BLE GATT services (mode: %s)\n",
            ble_output_get_mode_name(current_mode));
 
@@ -749,8 +941,10 @@ void ble_output_late_init(void)
         device_information_service_server_set_manufacturer_name("Microsoft");
         device_information_service_server_set_model_number("Xbox Wireless Controller");
         device_information_service_server_set_software_revision("1.0.0");
-        // PnP ID: USB IF (0x02), Microsoft VID 0x045E, Xbox Series X PID 0x0B13, version 5.17.0
-        device_information_service_server_set_pnp_id(0x02, 0x045E, 0x0B13, 0x0511);
+        // PnP ID: USB IF (0x02), Microsoft VID 0x045E, Xbox Series X PID
+        // 0x0B13, product version 0x0509 — the identity verified to make
+        // Windows load its own Xbox driver against this report map.
+        device_information_service_server_set_pnp_id(0x02, 0x045E, 0x0B13, 0x0509);
     } else if (current_mode == BLE_MODE_SINPUT) {
         device_information_service_server_set_manufacturer_name(SINPUT_MANUFACTURER);
         device_information_service_server_set_model_number(SINPUT_PRODUCT);
@@ -855,9 +1049,8 @@ void ble_output_late_init(void)
     if (current_mode != BLE_MODE_XBOX) {
         gap_scan_response_set_data(sizeof(scan_resp_standard), (uint8_t *)scan_resp_standard);
     }
-    // Advertise unless a USB data host is already dominant; the usb_dom_timer
-    // below keeps it in sync as USB is plugged/unplugged.
-    set_adv(!ble_usb_host());
+    // Always advertise: wireless policy only routes input, never turns BT off.
+    set_adv(true);
 
     // Register event handlers
     hci_event_callback_registration.callback = &packet_handler;
@@ -886,29 +1079,41 @@ void ble_output_late_init(void)
 static void ble_output_task_standard(void)
 {
     const input_event_t *event = router_get_output(OUTPUT_TARGET_BLE_PERIPHERAL, 0);
-    if (!event) return;
 
     // Stream output event to CDC/NUS for web config (if enabled)
-    cdc_commands_send_player_output(0, event->buttons, event->analog);
+    if (event) cdc_commands_send_player_output(0, event->buttons, event->analog);
+
+    // Wireless policy: under USB-dominant with a USB host, input is routed
+    // only to USB (one neutral report on the mute edge, then nothing).
+    event = ble_mute_filter(event);
+    if (!event) return;
 
     switch (event->type) {
+        // NOTE (all cases): the router hands out each event exactly once, so a
+        // gated or dropped event is gone forever (stuck buttons). Compare
+        // against what will actually go out — the queued report when one is
+        // still waiting for CAN_SEND_NOW — and overwrite it, never drop.
         case INPUT_TYPE_KEYBOARD: {
             ble_keyboard_report_t report;
             ble_keyboard_report_from_event(event, &report);
-            if (memcmp(&report, &last_sent_keyboard, sizeof(report)) == 0) return;
+            const ble_keyboard_report_t *ref = (pending_type == PENDING_KEYBOARD)
+                ? &pending_keyboard : &last_sent_keyboard;
+            if (memcmp(&report, ref, sizeof(report)) == 0) return;
             pending_keyboard = report;
             pending_type = PENDING_KEYBOARD;
-            hids_device_request_can_send_now_event(con_handle);
+            ble_request_can_send_now(con_handle);
             break;
         }
 
         case INPUT_TYPE_MOUSE: {
             ble_mouse_report_t report;
             ble_mouse_report_from_event(event, &report);
-            if (memcmp(&report, &last_sent_mouse, sizeof(report)) == 0) return;
+            const ble_mouse_report_t *ref = (pending_type == PENDING_MOUSE)
+                ? &pending_mouse : &last_sent_mouse;
+            if (memcmp(&report, ref, sizeof(report)) == 0) return;
             pending_mouse = report;
             pending_type = PENDING_MOUSE;
-            hids_device_request_can_send_now_event(con_handle);
+            ble_request_can_send_now(con_handle);
             break;
         }
 
@@ -925,10 +1130,12 @@ static void ble_output_task_standard(void)
             report.ry = SCALE_8_TO_16(event->analog[ANALOG_RY]);
             report.lt = SCALE_8_TO_16(event->analog[ANALOG_L2]);
             report.rt = SCALE_8_TO_16(event->analog[ANALOG_R2]);
-            if (memcmp(&report, &last_sent_gamepad, sizeof(report)) == 0) return;
+            const ble_gamepad_report_t *ref = (pending_type == PENDING_GAMEPAD)
+                ? &pending_gamepad : &last_sent_gamepad;
+            if (memcmp(&report, ref, sizeof(report)) == 0) return;
             pending_gamepad = report;
             pending_type = PENDING_GAMEPAD;
-            hids_device_request_can_send_now_event(con_handle);
+            ble_request_can_send_now(con_handle);
             break;
         }
     }
@@ -941,18 +1148,27 @@ static void ble_output_task_standard(void)
 static void ble_output_task_xbox(void)
 {
     const input_event_t *event = router_get_output(OUTPUT_TARGET_BLE_PERIPHERAL, 0);
-    if (!event) return;
 
     // Stream output event to CDC/NUS for web config (if enabled)
-    cdc_commands_send_player_output(0, event->buttons, event->analog);
+    if (event) cdc_commands_send_player_output(0, event->buttons, event->analog);
+
+    // Wireless policy: under USB-dominant with a USB host, input is routed
+    // only to USB (one neutral report on the mute edge, then nothing).
+    event = ble_mute_filter(event);
+    if (!event) return;
 
     ble_xbox_report_t report;
     ble_xbox_report_from_event(event, &report);
-    if (memcmp(&report, &last_sent_xbox, sizeof(report)) == 0) return;
+    // Router events are consume-once: compare against the queued report (not
+    // just last-sent) and overwrite it, or a press→release inside one
+    // connection interval loses the release (stuck button).
+    const ble_xbox_report_t *ref = (pending_type == PENDING_XBOX)
+        ? &pending_xbox : &last_sent_xbox;
+    if (memcmp(&report, ref, sizeof(report)) == 0) return;
 
     pending_xbox = report;
     pending_type = PENDING_XBOX;
-    hids_device_request_can_send_now_event(con_handle);
+    ble_request_can_send_now(con_handle);
 }
 
 // ============================================================================
@@ -962,34 +1178,53 @@ static void ble_output_task_xbox(void)
 static void ble_output_task_sinput(void)
 {
     const input_event_t *event = router_get_output(OUTPUT_TARGET_BLE_PERIPHERAL, 0);
-    if (!event) return;
 
     // Stream output event to CDC/NUS for web config (if enabled)
-    cdc_commands_send_player_output(0, event->buttons, event->analog);
+    if (event) cdc_commands_send_player_output(0, event->buttons, event->analog);
 
-    // Flow-controlled: only one report queued at a time.
-    if (pending_type != PENDING_NONE) return;
+    // Wireless policy: under USB-dominant with a USB host, input is routed
+    // only to USB (one neutral report on the mute edge, then nothing).
+    event = ble_mute_filter(event);
+    if (!event) return;
 
     // Build the input report; may flag a feature refresh on device change. The
     // host's features request (output report) also sets the pending flag.
+    // Router events are consume-once, so this event can never be dropped:
+    // it either updates the queued report or is stashed to follow a feature.
     sinput_report_t report;
     sinput_report_build_from_event(&report, event);
 
     // Feature response takes priority — SDL blocks on the handshake.
     uint16_t flen;
-    if (sinput_feature_response_take(pending_feature, &flen)) {
+    if (pending_type == PENDING_NONE &&
+        sinput_feature_response_take(pending_feature, &flen)) {
         pending_feature_len = flen;
         pending_type = PENDING_SINPUT_FEATURE;
-        hids_device_request_can_send_now_event(con_handle);
+        // Don't lose the input state consumed on this call: queue it behind
+        // the feature (CAN_SEND_NOW sends it next).
+        pending_sinput = report;
+        sinput_input_after_feature = true;
+        ble_request_can_send_now(con_handle);
         return;
     }
 
-    // Otherwise send the input report when changed (the IMU timestamp advances
-    // each build, so a device with motion streams continuously).
-    if (memcmp(&report, &last_sent_sinput, sizeof(report)) == 0) return;
+    if (pending_type == PENDING_SINPUT_FEATURE) {
+        // Feature in flight: remember the latest input state to send after it.
+        pending_sinput = report;
+        sinput_input_after_feature = true;
+        return;
+    }
+
+    // Send the input report when changed — compared against the queued report
+    // when one is waiting, else the last one sent. (The IMU timestamp advances
+    // each build, so a device with motion streams continuously.)
+    const sinput_report_t *ref = (pending_type == PENDING_SINPUT)
+        ? &pending_sinput : &last_sent_sinput;
+    if (memcmp(&report, ref, sizeof(report)) == 0) return;
     pending_sinput = report;
     pending_type = PENDING_SINPUT;
-    hids_device_request_can_send_now_event(con_handle);
+    bt_diag_mark(0xB1000001u);
+    ble_request_can_send_now(con_handle);
 }
 
 // ============================================================================
@@ -998,6 +1233,20 @@ static void ble_output_task_sinput(void)
 
 void ble_output_task(void)
 {
+#ifdef CONFIG_BT_CLASSIC_OUTPUT
+    if (current_mode == BLE_MODE_SWITCH_BT) { switch_bt_task(); return; }
+#endif
+    // TEMP bench: once/sec, record gate state: 0xB0 mm cc hh
+    {
+        static uint32_t last_gate_ms;
+        uint32_t now = platform_time_ms();
+        if ((uint32_t)(now - last_gate_ms) > 1000) {
+            last_gate_ms = now;
+            bt_diag_mark(0xB0000000u | ((uint32_t)current_mode << 16) |
+                         ((uint32_t)(ble_connected ? 1 : 0) << 8) |
+                         (con_handle != HCI_CON_HANDLE_INVALID ? 1u : 0u));
+        }
+    }
     if (!ble_connected || con_handle == HCI_CON_HANDLE_INVALID) return;
 
     if (current_mode == BLE_MODE_XBOX) {
@@ -1020,16 +1269,18 @@ ble_output_mode_t ble_output_get_mode(void)
 
 void ble_output_set_mode(ble_output_mode_t mode)
 {
-    if (mode >= BLE_MODE_COUNT || mode == current_mode) return;
+    if (!ble_output_mode_available(mode) || mode == current_mode) return;
 
     printf("[ble_output] Switching mode from %s to %s\n",
            ble_output_get_mode_name(current_mode),
            ble_output_get_mode_name(mode));
 
-    // Save to flash
+    // Save to flash (ble_mode_saved marks this as an explicit user choice so
+    // apps with a forced default — universal — honor it after reboot)
     flash_t *settings = flash_get_settings();
     if (settings) {
         settings->ble_output_mode = (uint8_t)mode;
+        settings->ble_mode_saved = 1;
         flash_save_force(settings);
     }
 
@@ -1043,26 +1294,35 @@ void ble_output_set_mode(ble_output_mode_t mode)
 
 ble_output_mode_t ble_output_get_next_mode(void)
 {
-    return (ble_output_mode_t)((current_mode + 1) % BLE_MODE_COUNT);
+    // Skip modes not compiled into this build (e.g. Switch-BT on BLE-only radios)
+    // so the physical mode-cycle button never lands on an unavailable mode.
+    ble_output_mode_t m = current_mode;
+    for (int i = 0; i < BLE_MODE_COUNT; i++) {
+        m = (ble_output_mode_t)((m + 1) % BLE_MODE_COUNT);
+        if (ble_output_mode_available(m)) return m;
+    }
+    return current_mode;
 }
 
 const char* ble_output_get_mode_name(ble_output_mode_t mode)
 {
     switch (mode) {
-        case BLE_MODE_STANDARD: return "Standard BLE";
-        case BLE_MODE_XBOX:     return "Xbox BLE";
-        case BLE_MODE_SINPUT:   return "SInput BLE";
-        default:                return "Unknown";
+        case BLE_MODE_STANDARD:  return "Standard BLE";
+        case BLE_MODE_XBOX:      return "Xbox BLE";
+        case BLE_MODE_SINPUT:    return "SInput BLE";
+        case BLE_MODE_SWITCH_BT: return "Switch (BT)";
+        default:                 return "Unknown";
     }
 }
 
 void ble_output_get_mode_color(ble_output_mode_t mode, uint8_t *r, uint8_t *g, uint8_t *b)
 {
     switch (mode) {
-        case BLE_MODE_STANDARD: *r = 0; *g = 0; *b = 64; break;   // Blue
-        case BLE_MODE_XBOX:     *r = 0; *g = 64; *b = 0; break;   // Green
-        case BLE_MODE_SINPUT:   *r = 0; *g = 32; *b = 64; break;  // Cyan
-        default:                *r = 64; *g = 64; *b = 64; break;  // White
+        case BLE_MODE_STANDARD:  *r = 0; *g = 0; *b = 64; break;   // Blue
+        case BLE_MODE_XBOX:      *r = 0; *g = 64; *b = 0; break;   // Green
+        case BLE_MODE_SINPUT:    *r = 0; *g = 32; *b = 64; break;  // Cyan
+        case BLE_MODE_SWITCH_BT: *r = 64; *g = 0; *b = 0; break;   // Red (Switch/Classic)
+        default:                 *r = 64; *g = 64; *b = 64; break;  // White
     }
 }
 

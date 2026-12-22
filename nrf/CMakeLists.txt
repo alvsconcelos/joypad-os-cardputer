@@ -1,6 +1,7 @@
 # Zephyr app CMakeLists for Joypad on nRF52840 boards
 #
-# Supported boards: xiao_ble (Seeed XIAO), adafruit_feather_nrf52840
+# Supported boards: xiao_ble (Seeed XIAO), adafruit_feather_nrf52840,
+#                   aprbrother_nrf52840, makerdiary_nrf52840 (MDK USB Dongle)
 # Supported apps:   bt2usb (default), usb2usb (with MAX3421E FeatherWing),
 #                   btusb2usb (MAX3421E + Bluetooth combined)
 #
@@ -15,8 +16,8 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 # APP_TYPE selects which app to build (default: bt2usb)
 # Zephyr sysbuild doesn't forward custom -D variables to the inner project,
 # so we detect app type from EXTRA_CONF_FILE (which IS forwarded via sysbuild cache).
-if(DEFINED EXTRA_CONF_FILE AND EXTRA_CONF_FILE MATCHES "prj_controller_btusb")
-    set(APP_TYPE "controller_btusb")
+if(DEFINED EXTRA_CONF_FILE AND EXTRA_CONF_FILE MATCHES "prj_universal")
+    set(APP_TYPE "universal")
 elseif(DEFINED EXTRA_CONF_FILE AND EXTRA_CONF_FILE MATCHES "prj_btusb2usb")
     set(APP_TYPE "btusb2usb")
 elseif(DEFINED EXTRA_CONF_FILE AND EXTRA_CONF_FILE MATCHES "prj_usb2usb")
@@ -68,6 +69,7 @@ set(SRCS
     "${SHARED_SRC}/core/services/players/feedback.c"
     "${SHARED_SRC}/core/services/profiles/profile.c"
     "${SHARED_SRC}/core/services/profiles/profile_indicator.c"
+    "${SHARED_SRC}/core/services/profiles/runtime_profile.c"
 
     # --- USB Device ---
     "${SHARED_SRC}/usb/usbd/usbd.c"
@@ -80,6 +82,8 @@ set(SRCS
     "${SHARED_SRC}/usb/usbd/modes/psclassic_mode.c"
     "${SHARED_SRC}/usb/usbd/modes/pcemini_mode.c"
     "${SHARED_SRC}/usb/usbd/modes/ps4_mode.c"
+    "${SHARED_SRC}/usb/usbd/modes/dualsense_mode.c"
+    "${SHARED_SRC}/usb/usbd/modes/p5general_mode.c"
     "${SHARED_SRC}/usb/usbd/modes/xid_mode.c"
     "${SHARED_SRC}/usb/usbd/modes/xbone_mode.c"
     "${SHARED_SRC}/usb/usbd/modes/xac_mode.c"
@@ -139,6 +143,7 @@ if(APP_TYPE STREQUAL "usb2usb")
 
         # --- USB Host layer ---
         "${SHARED_SRC}/usb/usbh/usbh.c"
+        "${SHARED_SRC}/usb/usbh/intel/intel_wireless_series.c"
         "${SHARED_SRC}/usb/usbh/hid/hid.c"
         "${SHARED_SRC}/usb/usbh/hid/hid_registry.c"
         "${SHARED_SRC}/usb/usbh/hid/hid_utils.c"
@@ -154,6 +159,7 @@ if(APP_TYPE STREQUAL "usb2usb")
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_m30.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_neo.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_pce.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_sn30.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/dragonrise/dragonrise.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/elo/elo_vagabond.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/google/google_stadia.c"
@@ -171,9 +177,12 @@ if(APP_TYPE STREQUAL "usb2usb")
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sega/sega_astrocity.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_ds3.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_ds4.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/ds5_auth.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/p5general_host.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_ds5.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_psc.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/valve/steam_controller_2.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/valve/steam_controller.c"
 
         # --- XInput host driver (tusb_xinput library) ---
         "${SHARED_SRC}/lib/tusb_xinput/xinput_host.c"
@@ -217,6 +226,7 @@ elseif(APP_TYPE STREQUAL "btusb2usb")
 
         # --- USB Host layer ---
         "${SHARED_SRC}/usb/usbh/usbh.c"
+        "${SHARED_SRC}/usb/usbh/intel/intel_wireless_series.c"
         "${SHARED_SRC}/usb/usbh/hid/hid.c"
         "${SHARED_SRC}/usb/usbh/hid/hid_registry.c"
         "${SHARED_SRC}/usb/usbh/hid/hid_utils.c"
@@ -232,6 +242,7 @@ elseif(APP_TYPE STREQUAL "btusb2usb")
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_m30.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_neo.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_pce.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/8bitdo/8bitdo_sn30.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/dragonrise/dragonrise.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/elo/elo_vagabond.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/google/google_stadia.c"
@@ -249,9 +260,12 @@ elseif(APP_TYPE STREQUAL "btusb2usb")
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sega/sega_astrocity.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_ds3.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_ds4.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/ds5_auth.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/p5general_host.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_ds5.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/sony/sony_psc.c"
         "${SHARED_SRC}/usb/usbh/hid/devices/vendors/valve/steam_controller_2.c"
+        "${SHARED_SRC}/usb/usbh/hid/devices/vendors/valve/steam_controller.c"
 
         # --- XInput host driver (tusb_xinput library) ---
         "${SHARED_SRC}/lib/tusb_xinput/xinput_host.c"
@@ -281,7 +295,10 @@ elseif(APP_TYPE STREQUAL "btusb2usb")
         "${SHARED_SRC}/bt/bthid/devices/vendors/microsoft/xbox_bt.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/microsoft/xbox_ble.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/google/stadia_bt.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/valve/steam_controller_2_ble.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/valve/steam_controller_ble.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/augmental/mouthpad_ble.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/ipega/ipega_bt.c"
 
         # --- BTstack host + transport ---
         "${SHARED_SRC}/bt/btstack/btstack_host.c"
@@ -370,15 +387,15 @@ elseif(APP_TYPE STREQUAL "btusb2usb")
         CFG_TUSB_CONFIG_FILE="tusb_config_nrf.h"
     )
 
-elseif(APP_TYPE STREQUAL "controller_btusb")
+elseif(APP_TYPE STREQUAL "universal")
     # -----------------------------------------------------------------------
-    # controller_btusb: Sensor inputs → BLE Peripheral + USB Device
+    # universal: Sensor inputs → BLE Peripheral + USB Device
     # BTstack BLE peripheral (HOGP), no USB host, no btstack_host/bthid
     # -----------------------------------------------------------------------
     list(APPEND SRCS
         # --- App ---
         "src/stubs_peripheral.c"
-        "${SHARED_SRC}/apps/controller_btusb/app.c"
+        "${SHARED_SRC}/apps/universal/app.c"
 
         # --- Pad input + config ---
         "${SHARED_SRC}/pad/pad_input.c"
@@ -420,7 +437,10 @@ elseif(APP_TYPE STREQUAL "controller_btusb")
         "${SHARED_SRC}/bt/bthid/devices/vendors/microsoft/xbox_bt.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/microsoft/xbox_ble.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/google/stadia_bt.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/valve/steam_controller_2_ble.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/valve/steam_controller_ble.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/augmental/mouthpad_ble.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/ipega/ipega_bt.c"
 
         # --- nRF BTstack TLV ---
         "src/btstack_tlv_nrf.c"
@@ -485,7 +505,7 @@ elseif(APP_TYPE STREQUAL "controller_btusb")
     )
 
     list(APPEND INCLUDE_DIRS
-        "${SHARED_SRC}/apps/controller_btusb"
+        "${SHARED_SRC}/apps/universal"
         "${SHARED_SRC}/pad"
         "${SHARED_SRC}/drivers"
         "${SHARED_SRC}/bt"
@@ -502,7 +522,7 @@ elseif(APP_TYPE STREQUAL "controller_btusb")
     )
 
     target_compile_definitions(app PRIVATE
-        CONFIG_CONTROLLER_BTUSB=1
+        CONFIG_UNIVERSAL=1
         CONFIG_USB=1
         CONFIG_PAD_INPUT=1
         SENSOR_PAD=1
@@ -524,6 +544,15 @@ elseif(APP_TYPE STREQUAL "controller_btusb")
     # only on the Feather. Pad (GPIO) input is always available via SENSOR_PAD.
     if(BOARD MATCHES "adafruit_feather_nrf52840")
         target_compile_definitions(app PRIVATE SENSOR_JOYWING=1)
+    endif()
+
+    # Bench/coexist option: keep BLE advertising and connections alive while a
+    # USB data host owns the device (disables the usb_dom force-disconnect in
+    # ble_output.c). Sysbuild strips custom -D vars, so like APP_TYPE this is
+    # detected from EXTRA_CONF_FILE: include nrf/prj_coexist_bench.conf.
+    if(DEFINED EXTRA_CONF_FILE AND EXTRA_CONF_FILE MATCHES "coexist_bench")
+        target_compile_definitions(app PRIVATE CONFIG_BLE_USB_COEXIST=1)
+        message(STATUS "BLE/USB coexist bench mode ENABLED")
     endif()
 
     if(DEFINED JP_RECOVERY_WIPE_ON_BOOT)
@@ -589,7 +618,10 @@ else()
         "${SHARED_SRC}/bt/bthid/devices/vendors/microsoft/xbox_bt.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/microsoft/xbox_ble.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/google/stadia_bt.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/valve/steam_controller_2_ble.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/valve/steam_controller_ble.c"
         "${SHARED_SRC}/bt/bthid/devices/vendors/augmental/mouthpad_ble.c"
+        "${SHARED_SRC}/bt/bthid/devices/vendors/ipega/ipega_bt.c"
 
         # --- BTstack host + transport ---
         "${SHARED_SRC}/bt/btstack/btstack_host.c"
@@ -690,11 +722,19 @@ endif()
 target_sources(app PRIVATE ${SRCS})
 target_include_directories(app PRIVATE ${INCLUDE_DIRS})
 
+# BTHID host registry — derived from the source list rather than set by hand, so
+# it can never drift out of sync with whether bthid_registry.c is actually
+# compiled. bt_transport.c gates its bthid_registry_init() call on this instead
+# of relying on a weak stub that the linker could resolve to an empty function.
+if("${SRCS}" MATCHES "bthid_registry\\.c")
+    target_compile_definitions(app PRIVATE CONFIG_BT_HOST=1)
+endif()
+
 # ============================================================================
-# GATT header generation (peripheral mode — controller_btusb)
+# GATT header generation (peripheral mode — universal)
 # ============================================================================
 
-if(APP_TYPE STREQUAL "controller_btusb")
+if(APP_TYPE STREQUAL "universal")
     set(COMPILE_GATT "${BTSTACK_PATH}/tool/compile_gatt.py")
 
     add_custom_command(
@@ -749,13 +789,18 @@ else()
     set(JOYPAD_BCD_DEVICE 256)  # 0x0100 fallback
 endif()
 
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT_VARIABLE GIT_COMMIT
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
+# Get git commit hash — see src/CMakeLists.txt for why the environment wins.
+if(DEFINED ENV{GIT_COMMIT} AND NOT "$ENV{GIT_COMMIT}" STREQUAL "")
+    set(GIT_COMMIT "$ENV{GIT_COMMIT}")
+else()
+    execute_process(
+        COMMAND git rev-parse --short HEAD
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        OUTPUT_VARIABLE GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+endif()
 if(NOT GIT_COMMIT)
     set(GIT_COMMIT "unknown")
 endif()
@@ -771,6 +816,11 @@ elseif(BOARD MATCHES "nrf52840dongle")
     # board + boards/aprbrother_nrf52840.overlay (see nrf/Makefile alias).
     set(BOARD_DEFINE "BOARD_APRBROTHER_NRF52840=1")
     set(BOARD_NAME_STR "aprbrother_nrf52840")
+elseif(BOARD MATCHES "nrf52840_mdk_usb_dongle")
+    # Makerdiary MDK USB Dongle is built as the upstream nrf52840_mdk_usb_dongle
+    # board + boards/makerdiary_nrf52840.overlay (see nrf/Makefile alias).
+    set(BOARD_DEFINE "BOARD_MAKERDIARY_NRF52840=1")
+    set(BOARD_NAME_STR "makerdiary_nrf52840")
 else()
     set(BOARD_NAME_STR "xiao_ble")
 endif()
@@ -789,6 +839,6 @@ target_compile_options(app PRIVATE -Wno-error)
 
 # Force-include btstack_config.h so all BTstack headers see ENABLE_BLE etc.
 # BTstack headers check #ifdef ENABLE_BLE but don't include btstack_config.h themselves.
-if(APP_TYPE STREQUAL "controller_btusb" OR APP_TYPE STREQUAL "bt2usb" OR APP_TYPE STREQUAL "btusb2usb")
+if(APP_TYPE STREQUAL "universal" OR APP_TYPE STREQUAL "bt2usb" OR APP_TYPE STREQUAL "btusb2usb")
     target_compile_options(app PRIVATE -include btstack_config.h)
 endif()

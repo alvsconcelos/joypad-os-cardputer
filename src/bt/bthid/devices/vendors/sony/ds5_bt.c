@@ -827,7 +827,11 @@ static bool ds5_voice_task(bthid_device_t* device, ds5_bt_data_t* ds5)
         // Send up to 3 frames per call to hold the 10.67ms average; the
         // controller's intake queue absorbs small bursts.
         for (int burst = 0; burst < 3; burst++) {
-            if ((int32_t)(now - ds5->voice_next_ms) < 0) break;
+            // Run up to ~2 frames AHEAD of schedule: keeps the controller's
+            // intake queue primed so 20-40ms BT link stalls stop being
+            // audible (at exact-schedule the DS5 plays from an empty queue
+            // and every RF hiccup is a click).
+            if ((int32_t)(now - ds5->voice_next_ms) < -22) break;
             if (comp_tail == comp_head) {
                 if (ds5->comp_end_pending) {
                     // Ring played out and the host already said "that's all"
@@ -1517,6 +1521,7 @@ static void ds5_process_report(bthid_device_t* device, const uint8_t* data, uint
     // Motion data (DS5 has full 3-axis gyro and accel)
     // Check if we have enough data for motion
     if (report_len >= sizeof(ds5_input_report_t)) {
+        // DS5 native frame already matches the canonical SDL frame -> identity.
         ds5->event.has_motion = true;
         ds5->event.accel[0] = rpt->accel[0];
         ds5->event.accel[1] = rpt->accel[1];
@@ -1524,6 +1529,8 @@ static void ds5_process_report(bthid_device_t* device, const uint8_t* data, uint
         ds5->event.gyro[0] = rpt->gyro[0];
         ds5->event.gyro[1] = rpt->gyro[1];
         ds5->event.gyro[2] = rpt->gyro[2];
+        ds5->event.gyro_range = 2000;   // ±2000 dps, ±32767 full-scale
+        ds5->event.accel_range = 4000;  // ±4g
     } else {
         ds5->event.has_motion = false;
     }
@@ -1584,12 +1591,12 @@ static void ds5_process_report(bthid_device_t* device, const uint8_t* data, uint
         }
         ds5->event.delta_x = touchpad_delta_x;
 
-        // Touch coordinates for SInput pass-through
-        ds5->event.touch[0].x = tx;
-        ds5->event.touch[0].y = ty;
+        // Touch coordinates — normalize DualSense native (1919x1079) into 0..65535 canonical.
+        ds5->event.touch[0].x = touch_norm_from_range(tx, 1919);
+        ds5->event.touch[0].y = touch_norm_from_range(ty, 1079);
         ds5->event.touch[0].active = !rpt->tpad_f1_down;
-        ds5->event.touch[1].x = tx2;
-        ds5->event.touch[1].y = ty2;
+        ds5->event.touch[1].x = touch_norm_from_range(tx2, 1919);
+        ds5->event.touch[1].y = touch_norm_from_range(ty2, 1079);
         ds5->event.touch[1].active = !rpt->tpad_f2_down;
         ds5->event.has_touch = true;
     }

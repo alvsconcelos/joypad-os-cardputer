@@ -213,7 +213,6 @@ void flash_init(void)
         runtime_settings.active_profile_index = 0;  // Default profile
         runtime_settings.custom_profile_count = 0;
         runtime_settings.schema_version = FLASH_SCHEMA_VERSION;
-        runtime_settings.ps4_auth_log = 1; // Default to log enabled for troubleshooting
     }
     runtime_settings_loaded = true;
 }
@@ -246,6 +245,11 @@ bool flash_load(flash_t* settings)
     // Copy settings from flash to RAM
     memcpy(settings, slot, sizeof(flash_t));
     current_sequence = slot->sequence;
+
+    unsigned fixed = flash_sanitize_record(settings);
+    if (fixed) {
+        printf("[flash] %u incoherent field(s) in stored record reset to defaults\n", fixed);
+    }
 
     return true;
 }
@@ -482,7 +486,7 @@ uint32_t custom_profile_apply_buttons(const custom_profile_t* profile, uint32_t 
         }
     }
 
-    // Pass through buttons beyond the profile map (A3, A4, L4, R4, F1, F2)
+    // Pass through buttons beyond the profile map (A3, A4, L4, R4, F1, F2, L5, R5)
     output |= buttons & ~((1u << CUSTOM_PROFILE_BUTTON_COUNT) - 1);
 
     return output;
@@ -530,7 +534,12 @@ uint8_t flash_get_active_profile_index(void)
 // Idempotent — skips the write if value + saved-flag already match.
 void flash_set_dpad_mode(uint8_t mode)
 {
-    if (mode > 2) return;
+    // Mode 3 (LSTICK<->RSTICK) was added alongside the 4-position d-pad slider
+    // hotkey; this guard still said 2 and silently dropped it, so the slider's
+    // rightmost position never survived a reboot. The bound is shared with
+    // flash_sanitize_record() — raising one without the other is what let the
+    // load side keep reverting what the write side had just fixed.
+    if (mode > FLASH_DPAD_MODE_MAX) return;
     if (!runtime_settings_loaded) {
         flash_t tmp;
         if (!flash_load(&tmp)) memset(&tmp, 0, sizeof(tmp));
@@ -564,6 +573,26 @@ void flash_set_shoulder_swap(uint8_t on)
     }
     runtime_settings.shoulder_swap = on;
     runtime_settings.router_saved = 1;
+    flash_save(&runtime_settings);
+}
+
+uint8_t flash_get_builtin_disabled_mask(void)
+{
+    if (!runtime_settings_loaded) return 0;
+    return runtime_settings.builtin_disabled_mask;
+}
+
+void flash_set_builtin_disabled_mask(uint8_t mask)
+{
+    if (!runtime_settings_loaded) {
+        flash_t tmp;
+        if (!flash_load(&tmp)) memset(&tmp, 0, sizeof(tmp));
+        tmp.builtin_disabled_mask = mask;
+        flash_save(&tmp);
+        return;
+    }
+    if (runtime_settings.builtin_disabled_mask == mask) return;
+    runtime_settings.builtin_disabled_mask = mask;
     flash_save(&runtime_settings);
 }
 

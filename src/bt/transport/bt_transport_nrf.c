@@ -3,7 +3,7 @@
 //
 // Supports two modes:
 //   - Central (bt2usb): scans/connects BLE controllers via btstack_host
-//   - Peripheral (controller_btusb): advertises as BLE gamepad via ble_output
+//   - Peripheral (universal): advertises as BLE gamepad via ble_output
 // Mode is selected via bt_nrf_set_post_init() callback before bt_init().
 //
 // Based on btstack/port/zephyr/src/main.c HCI transport + run loop.
@@ -168,8 +168,21 @@ static void deliver_controller_packet(struct net_buf *buf)
     uint16_t size = buf->len;
     uint8_t *packet = buf->data;
 
+    // Diagnostic stage marker (noinit ring in main.c, weak no-op elsewhere):
+    // record every HCI event (and ACL traffic coarsely) so after a silent
+    // hardware reset the last controller traffic is readable.
+    extern void bt_diag_mark(uint32_t code);
+
     switch (h4_type) {
         case BT_HCI_H4_EVT:  // 0x04
+            // 0xE0EEss00|evcode: ss=subevent for LE meta (0x3E). Skip
+            // Number-of-Completed-Packets (0x13): per-packet chatter floods
+            // the small diagnostic ring and evicts the interesting marks.
+            if (size >= 2 && packet[0] == 0x3E) {
+                bt_diag_mark(0xE03E0000u | (size >= 3 ? packet[2] : 0xFF));
+            } else if (size >= 1 && packet[0] != 0x13) {
+                bt_diag_mark(0xE0000000u | packet[0]);
+            }
             hci_packet_handler(HCI_EVENT_PACKET, packet, size);
             break;
         case BT_HCI_H4_ACL:  // 0x02
